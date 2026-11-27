@@ -17,6 +17,7 @@ move_states = {f"motor{i}": 0 for i in range(1, 7)}
 move_start_times = {f"motor{i}": 0.0 for i in range(1, 7)}
 move_accumulated_units = {f"motor{i}": 0 for i in range(1, 7)}
 
+#config
 SERVO_PIN = 2
 servo_pwm = None
 current_servo_angle = 0 
