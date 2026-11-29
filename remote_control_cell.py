@@ -1,9 +1,11 @@
 from flask import Flask, render_template_string, request
 import asyncio
+import math
 import threading
 import time
 from adafruit_servokit import ServoKit
 from mks_servo_can import CANInterface, Axis, RotaryKinematics, const
+from arm_kinematics import forward_kinematics, inverse_kinematics_xyz
 
 app = Flask(__name__)
 
@@ -27,6 +29,14 @@ INCREMENT_DEFAULTS = {
     "motor7": 50,
 }
 increments = INCREMENT_DEFAULTS.copy()
+JOINT_GEAR_RATIOS = (13.5, 150.0, 150.0, 48.0, 67.82, 67.82)
+# Set each sign to 1 or -1 after verifying motor rotation against DH +.
+MOTOR_DIRECTION_SIGNS = (None, None, None, None, None, None)
+# Set these joint angles when motor encoder position is zero; None prevents uncalibrated motion.
+JOINT_ZERO_OFFSETS_DEGREES = None
+CARTESIAN_STEP_MM = 5.0
+CARTESIAN_JOINT_SPEED_DEG_PER_SEC = 5.0
+cartesian_lock = threading.Lock()
 
 #sudo ip link set can0 down
 #sudo ip link set can0 type can bitrate 500000 restart-ms 100
@@ -61,10 +71,31 @@ HTML_TEMPLATE = """
         /* Main Container for Mobile Constraints */
         .container {
             width: 100%;
-            max-width: 400px; /* Perfectly bounds iPhone screens */
+            max-width: 1000px;
             display: flex;
             flex-direction: column;
             gap: 16px;
+        }
+        .control-columns {
+            display: grid;
+            grid-template-columns: minmax(0, 1.5fr) minmax(280px, 1fr);
+            align-items: start;
+            gap: 16px;
+        }
+        .control-column {
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+            min-width: 0;
+        }
+        .control-hint {
+            margin-top: 10px;
+            color: #636366;
+            font-size: 13px;
+            line-height: 1.4;
+        }
+        @media (max-width: 700px) {
+            .control-columns { grid-template-columns: 1fr; }
         }
 
         /* Motor Control Card Layout */
@@ -128,7 +159,8 @@ HTML_TEMPLATE = """
 <body>
     <div class="container">
         <h1>Remote Control</h1>
-        
+        <div class="control-columns">
+        <section class="control-column" aria-label="Existing motor controls">
         <!-- Motor 1 -->
         <div class="motor-card">
             <div class="motor-title">Motor 1 (Horizontal)</div>
@@ -220,6 +252,36 @@ HTML_TEMPLATE = """
             <input class="increment-slider" id="increment-7" type="range" min="5" max="50" step="5" value="{{ increments['motor7'] }}" aria-label="Claw increment per press" oninput="updateIncrementLabel(7, this.value)" onchange="setIncrement(7, this.value)">
         </div>
 
+        </section>
+        <section class="control-column" aria-label="Cartesian X, Y, and Z jog controls">
+            <div class="motor-card">
+                <div class="motor-title">Cartesian Tool Jog (X, Y, Z)</div>
+                <p class="control-hint">Each press moves the tool 5 mm in the arm base X, Y, or Z direction. Configure motor direction signs and DH zero offsets before enabling motion.</p>
+            </div>
+            <div class="motor-card">
+                <div class="motor-title">Tool X</div>
+                <div class="btn-group">
+                    <button class="btn" onclick="jogCartesian('x', 1)">X + (5 mm)</button>
+                    <button class="btn" onclick="jogCartesian('x', -1)">X − (5 mm)</button>
+                </div>
+            </div>
+            <div class="motor-card">
+                <div class="motor-title">Tool Y</div>
+                <div class="btn-group">
+                    <button class="btn" onclick="jogCartesian('y', 1)">Y + (5 mm)</button>
+                    <button class="btn" onclick="jogCartesian('y', -1)">Y − (5 mm)</button>
+                </div>
+            </div>
+            <div class="motor-card">
+                <div class="motor-title">Tool Z</div>
+                <div class="btn-group">
+                    <button class="btn" onclick="jogCartesian('z', 1)">Z + (5 mm)</button>
+                    <button class="btn" onclick="jogCartesian('z', -1)">Z − (5 mm)</button>
+                </div>
+            </div>
+        </section>
+        </div>
+
         <!-- Emergency Stop -->
         <button class="btn btn-stop" onclick="fetch('/stop')">EMERGENCY STOP 🛑</button>
     </div>
@@ -248,6 +310,15 @@ HTML_TEMPLATE = """
                     }
                 })
                 .catch(error => alert('Unable to update increment: ' + error.message));
+        }
+        function jogCartesian(axis, direction) {
+            fetch('/cartesian-jog?axis=' + axis + '&direction=' + direction, { method: 'POST' })
+                .then(async response => {
+                    if (!response.ok) {
+                        throw new Error(await response.text());
+                    }
+                })
+                .catch(error => alert('Unable to jog Cartesian axis: ' + error.message));
         }
     </script>
 </body>
@@ -286,7 +357,7 @@ async def init_motor_async():
     motor2 = Axis(can_if, motor_can_id=2, name="MKS_Motor_2", kinematics=kin)
     motor3 = Axis(can_if, motor_can_id=3, name="MKS_Motor_3", kinematics=kin)
     motor4 = Axis(can_if, motor_can_id=4, name="MKS_Motor_4", kinematics=kin)
-    motor5 = Axis(can_if, motor_can_id=5, name="MKS_Motor_5", kinematics=kin)
+    motor5 = Axis(can_if, motor_can_id=7, name="MKS_Motor_5", kinematics=kin)
     motor6 = Axis(can_if, motor_can_id=6, name="MKS_Motor_6", kinematics=kin)
 
     try:
@@ -366,6 +437,155 @@ def set_motor_increment():
 
     increments[motor_key] = value
     return f"{motor_key} increment set to {value}", 200
+
+async def read_cartesian_motor_positions():
+    return await asyncio.gather(
+        motor1.get_current_position_user(),
+        motor2.get_current_position_user(),
+        motor3.get_current_position_user(),
+        motor4.get_current_position_user(),
+        motor5.get_current_position_user(),
+        motor6.get_current_position_user(),
+    )
+
+
+def joint_angles_from_motor_positions(motor_positions):
+    if len(motor_positions) != 6:
+        raise ValueError("Exactly six motor positions are required")
+    if any(sign not in (-1, 1) for sign in MOTOR_DIRECTION_SIGNS):
+        raise ValueError(
+            "Set MOTOR_DIRECTION_SIGNS to 1 or -1 for each motor after calibration"
+        )
+    if (
+        JOINT_ZERO_OFFSETS_DEGREES is None
+        or len(JOINT_ZERO_OFFSETS_DEGREES) != 6
+    ):
+        raise ValueError(
+            "Set JOINT_ZERO_OFFSETS_DEGREES for the six joints after DH zero calibration"
+        )
+
+    signed_motor_angles = [
+        position * sign / gear_ratio
+        for position, sign, gear_ratio in zip(
+            motor_positions, MOTOR_DIRECTION_SIGNS, JOINT_GEAR_RATIOS
+        )
+    ]
+    return (
+        signed_motor_angles[0] + JOINT_ZERO_OFFSETS_DEGREES[0],
+        signed_motor_angles[1] + JOINT_ZERO_OFFSETS_DEGREES[1],
+        signed_motor_angles[2] + JOINT_ZERO_OFFSETS_DEGREES[2],
+        signed_motor_angles[3] + JOINT_ZERO_OFFSETS_DEGREES[3],
+        (signed_motor_angles[4] + signed_motor_angles[5]) / 2.0
+        + JOINT_ZERO_OFFSETS_DEGREES[4],
+        (signed_motor_angles[4] - signed_motor_angles[5]) / 2.0
+        + JOINT_ZERO_OFFSETS_DEGREES[5],
+    )
+
+
+def motor_positions_for_joint_angles(joint_angles):
+    if len(joint_angles) != 6:
+        raise ValueError("Exactly six joint angles are required")
+    if (
+        JOINT_ZERO_OFFSETS_DEGREES is None
+        or len(JOINT_ZERO_OFFSETS_DEGREES) != 6
+        or any(sign not in (-1, 1) for sign in MOTOR_DIRECTION_SIGNS)
+    ):
+        raise ValueError("Cartesian motor calibration is incomplete")
+    return (
+        (joint_angles[0] - JOINT_ZERO_OFFSETS_DEGREES[0])
+        * MOTOR_DIRECTION_SIGNS[0]
+        * JOINT_GEAR_RATIOS[0],
+        (joint_angles[1] - JOINT_ZERO_OFFSETS_DEGREES[1])
+        * MOTOR_DIRECTION_SIGNS[1]
+        * JOINT_GEAR_RATIOS[1],
+        (joint_angles[2] - JOINT_ZERO_OFFSETS_DEGREES[2])
+        * MOTOR_DIRECTION_SIGNS[2]
+        * JOINT_GEAR_RATIOS[2],
+    )
+
+
+async def move_cartesian_joints(target_motor_positions):
+    motors = (motor1, motor2, motor3)
+    moves = (
+        motor.move_to_position_abs_user(
+            target_position,
+            speed_user=(
+                CARTESIAN_JOINT_SPEED_DEG_PER_SEC
+                * JOINT_GEAR_RATIOS[index]
+                * speed_percent[f"motor{index + 1}"]
+                / 100.0
+            ),
+            wait=True,
+        )
+        for index, (motor, target_position) in enumerate(
+            zip(motors, target_motor_positions)
+        )
+    )
+    await asyncio.gather(*moves)
+
+
+@app.route('/cartesian-jog', methods=['POST'])
+def cartesian_jog():
+    axis = request.args.get('axis')
+    try:
+        direction = int(request.args.get('direction', ''))
+    except ValueError:
+        return "Direction must be 1 or -1", 400
+
+    axis_indices = {"x": 0, "y": 1, "z": 2}
+    if axis not in axis_indices:
+        return "Invalid Cartesian axis", 400
+    if direction not in (-1, 1):
+        return "Direction must be 1 or -1", 400
+
+    if (
+        any(sign not in (-1, 1) for sign in MOTOR_DIRECTION_SIGNS)
+        or JOINT_ZERO_OFFSETS_DEGREES is None
+        or len(JOINT_ZERO_OFFSETS_DEGREES) != 6
+    ):
+        return (
+            "Calibrate MOTOR_DIRECTION_SIGNS and JOINT_ZERO_OFFSETS_DEGREES before Cartesian motion",
+            409,
+        )
+    if any(motor is None for motor in (motor1, motor2, motor3, motor4, motor5, motor6)):
+        return "Arm motors are not initialized", 500
+    if motor_loop is None:
+        return "Motor control loop is not initialized", 500
+
+    with cartesian_lock:
+        try:
+            future_positions = asyncio.run_coroutine_threadsafe(
+                read_cartesian_motor_positions(),
+                motor_loop,
+            )
+            motor_positions = future_positions.result()
+            current_joint_degrees = joint_angles_from_motor_positions(motor_positions)
+            current_joint_radians = tuple(
+                math.radians(angle) for angle in current_joint_degrees
+            )
+            current_xyz = forward_kinematics(current_joint_radians)
+            target_xyz = list(current_xyz)
+            target_xyz[axis_indices[axis]] += direction * CARTESIAN_STEP_MM
+            target_joint_radians = inverse_kinematics_xyz(
+                target_xyz,
+                current_joint_radians,
+            )
+            target_joint_degrees = tuple(
+                math.degrees(angle) for angle in target_joint_radians
+            )
+            target_motor_positions = motor_positions_for_joint_angles(
+                target_joint_degrees
+            )
+            future_move = asyncio.run_coroutine_threadsafe(
+                move_cartesian_joints(target_motor_positions),
+                motor_loop,
+            )
+            future_move.result()
+            return f"Moved tool {axis.upper()} by {direction * CARTESIAN_STEP_MM:g} mm", 200
+        except ValueError as error:
+            return str(error), 422
+        except Exception as error:
+            return f"Error moving tool along {axis.upper()}: {error}", 500
 
 async def move_joint_axes(motor5_delta, motor6_delta, speed):
     pos_mot5, pos_mot6 = await asyncio.gather(

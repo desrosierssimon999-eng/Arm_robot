@@ -1,0 +1,147 @@
+"""Forward and inverse kinematics for the arm's supplied DH model."""
+
+import math
+
+
+# Modified DH values: (alpha, a, d, theta offset), with lengths in millimeters.
+DH_PARAMETERS = (
+    (0.0, 0.0, 287.87, 0.0),
+    (-90.0, 20.174, 0.0, -90.0),
+    (0.0, 260.986, 0.0, 0.0),
+    (0.0, 19.219, 260.753, 0.0),
+    (90.0, 0.0, 0.0, 0.0),
+    (-90.0, 0.0, 74.745, 180.0),
+)
+
+
+class UnreachableTargetError(ValueError):
+    """Raised when the requested Cartesian position cannot be solved."""
+
+
+def forward_kinematics(joint_angles):
+    """Return the end-effector XYZ position for six joint angles in radians."""
+    if len(joint_angles) != 6:
+        raise ValueError("Exactly six joint angles are required")
+
+    transform = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+
+    for angle, (alpha_deg, a, d, theta_offset_deg) in zip(
+        joint_angles, DH_PARAMETERS
+    ):
+        alpha = math.radians(alpha_deg)
+        theta = angle + math.radians(theta_offset_deg)
+        ct, st = math.cos(theta), math.sin(theta)
+        ca, sa = math.cos(alpha), math.sin(alpha)
+        dh_transform = (
+            (ct, -st, 0.0, a),
+            (st * ca, ct * ca, -sa, -d * sa),
+            (st * sa, ct * sa, ca, d * ca),
+            (0.0, 0.0, 0.0, 1.0),
+        )
+        transform = [
+            [
+                sum(transform[row][k] * dh_transform[k][col] for k in range(4))
+                for col in range(4)
+            ]
+            for row in range(4)
+        ]
+
+    return tuple(transform[row][3] for row in range(3))
+
+
+def _solve_3x3(matrix, vector):
+    augmented = [list(row) + [value] for row, value in zip(matrix, vector)]
+    for column in range(3):
+        pivot = max(range(column, 3), key=lambda row: abs(augmented[row][column]))
+        if abs(augmented[pivot][column]) < 1e-12:
+            raise UnreachableTargetError("Inverse kinematics is singular")
+        augmented[column], augmented[pivot] = augmented[pivot], augmented[column]
+
+        divisor = augmented[column][column]
+        augmented[column] = [value / divisor for value in augmented[column]]
+        for row in range(3):
+            if row == column:
+                continue
+            factor = augmented[row][column]
+            augmented[row] = [
+                augmented[row][index] - factor * augmented[column][index]
+                for index in range(4)
+            ]
+
+    return tuple(augmented[row][3] for row in range(3))
+
+
+def inverse_kinematics_xyz(
+    target_xyz,
+    current_joint_angles,
+    tolerance_mm=0.25,
+    max_iterations=100,
+):
+    """Solve XYZ translation while holding joints 4-6 at their current angles.
+
+    The returned tuple contains six angles in radians. A damped least-squares
+    Jacobian is used to update only joints 1-3; the wrist orientation is kept.
+    """
+    if len(target_xyz) != 3 or len(current_joint_angles) != 6:
+        raise ValueError("XYZ target and six current joint angles are required")
+    if not all(math.isfinite(value) for value in (*target_xyz, *current_joint_angles)):
+        raise ValueError("Target and joint angles must be finite")
+
+    target = tuple(float(value) for value in target_xyz)
+    angles = [float(value) for value in current_joint_angles]
+    damping = 0.05
+    finite_difference = 1e-5
+    max_joint_step = math.radians(8.0)
+
+    for _ in range(max_iterations):
+        position = forward_kinematics(angles)
+        error = tuple(target[axis] - position[axis] for axis in range(3))
+        error_norm = math.sqrt(sum(component * component for component in error))
+        if error_norm <= tolerance_mm:
+            return tuple(angles)
+
+        jacobian = [[0.0] * 3 for _ in range(3)]
+        for joint in range(3):
+            plus_angles = angles.copy()
+            minus_angles = angles.copy()
+            plus_angles[joint] += finite_difference
+            minus_angles[joint] -= finite_difference
+            plus_position = forward_kinematics(plus_angles)
+            minus_position = forward_kinematics(minus_angles)
+            for axis in range(3):
+                jacobian[axis][joint] = (
+                    plus_position[axis] - minus_position[axis]
+                ) / (2.0 * finite_difference)
+
+        normal_matrix = [
+            [
+                sum(jacobian[row][joint] * jacobian[col][joint] for joint in range(3))
+                + (damping * damping if row == col else 0.0)
+                for col in range(3)
+            ]
+            for row in range(3)
+        ]
+        correction = _solve_3x3(normal_matrix, error)
+        joint_steps = [
+            sum(jacobian[axis][joint] * correction[axis] for axis in range(3))
+            for joint in range(3)
+        ]
+        largest_step = max(abs(step) for step in joint_steps)
+        if largest_step > max_joint_step:
+            scale = max_joint_step / largest_step
+            joint_steps = [step * scale for step in joint_steps]
+        for joint in range(3):
+            angles[joint] += joint_steps[joint]
+
+    final_position = forward_kinematics(angles)
+    remaining = math.sqrt(
+        sum((target[axis] - final_position[axis]) ** 2 for axis in range(3))
+    )
+    raise UnreachableTargetError(
+        f"Target did not converge; remaining error is {remaining:.2f} mm"
+    )
