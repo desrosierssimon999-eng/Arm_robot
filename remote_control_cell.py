@@ -181,30 +181,30 @@ HTML_TEMPLATE = """
             <input class="increment-slider" id="increment-4" type="range" min="10" max="200" step="10" value="{{ increments['motor4'] }}" aria-label="Motor 4 increment per press" oninput="updateIncrementLabel(4, this.value)" onchange="setIncrement(4, this.value)">
         </div>
 
-        <!-- Motor 5 -->
+        <!-- Angle 5 -->
         <div class="motor-card">
-            <div class="motor-title">Motor 5 (Rotation 2)</div>
+            <div class="motor-title">Angle 5 (Motors 5 + 6, same direction)</div>
             <div class="btn-group">
-                <button class="btn" onclick="fetch('/rot_clockwise2')">CW 2 🔄</button>
-                <button class="btn" onclick="fetch('/rot_counter_clockwise2')">CCW 2 🔄</button>
+                <button class="btn" onclick="fetch('/rot_clockwise2')">CW 🔄</button>
+                <button class="btn" onclick="fetch('/rot_counter_clockwise2')">CCW 🔄</button>
             </div>
             <label class="speed-control" for="speed-5"><span>Speed</span><output id="speed-value-5">{{ speed_percent['motor5'] }}%</output></label>
-            <input class="speed-slider" id="speed-5" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor5'] }}" aria-label="Motor 5 speed" oninput="updateSpeedLabel(5, this.value)" onchange="setSpeed(5, this.value)">
+            <input class="speed-slider" id="speed-5" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor5'] }}" aria-label="Angle 5 speed" oninput="updateSpeedLabel(5, this.value)" onchange="setSpeed(5, this.value)">
             <label class="increment-control" for="increment-5"><span>Increment</span><output id="increment-value-5">{{ increments['motor5'] }} units</output></label>
-            <input class="increment-slider" id="increment-5" type="range" min="10" max="250" step="10" value="{{ increments['motor5'] }}" aria-label="Motor 5 increment per press" oninput="updateIncrementLabel(5, this.value)" onchange="setIncrement(5, this.value)">
+            <input class="increment-slider" id="increment-5" type="range" min="10" max="250" step="10" value="{{ increments['motor5'] }}" aria-label="Angle 5 increment per press" oninput="updateIncrementLabel(5, this.value)" onchange="setIncrement(5, this.value)">
         </div>
         
-        <!-- Motor 6 -->
+        <!-- Angle 6 -->
         <div class="motor-card">
-            <div class="motor-title">Motor 6 (Rotation 3)</div>
+            <div class="motor-title">Angle 6 (Motors 5 + 6, opposite directions)</div>
             <div class="btn-group">
-                <button class="btn" onclick="fetch('/rot_clockwise3')">CW 3 🔄</button>
-                <button class="btn" onclick="fetch('/rot_counter_clockwise3')">CCW 3 🔄</button>
+                <button class="btn" onclick="fetch('/rot_clockwise3')">CW 🔄</button>
+                <button class="btn" onclick="fetch('/rot_counter_clockwise3')">CCW 🔄</button>
             </div>
             <label class="speed-control" for="speed-6"><span>Speed</span><output id="speed-value-6">{{ speed_percent['motor6'] }}%</output></label>
-            <input class="speed-slider" id="speed-6" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor6'] }}" aria-label="Motor 6 speed" oninput="updateSpeedLabel(6, this.value)" onchange="setSpeed(6, this.value)">
+            <input class="speed-slider" id="speed-6" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor6'] }}" aria-label="Angle 6 speed" oninput="updateSpeedLabel(6, this.value)" onchange="setSpeed(6, this.value)">
             <label class="increment-control" for="increment-6"><span>Increment</span><output id="increment-value-6">{{ increments['motor6'] }} units</output></label>
-            <input class="increment-slider" id="increment-6" type="range" min="10" max="250" step="10" value="{{ increments['motor6'] }}" aria-label="Motor 6 increment per press" oninput="updateIncrementLabel(6, this.value)" onchange="setIncrement(6, this.value)">
+            <input class="increment-slider" id="increment-6" type="range" min="10" max="250" step="10" value="{{ increments['motor6'] }}" aria-label="Angle 6 increment per press" oninput="updateIncrementLabel(6, this.value)" onchange="setIncrement(6, this.value)">
         </div>
 
         <!-- Motor 7 -->
@@ -367,6 +367,38 @@ def set_motor_increment():
     increments[motor_key] = value
     return f"{motor_key} increment set to {value}", 200
 
+async def move_joint_axes(motor5_delta, motor6_delta, speed):
+    pos_mot5, pos_mot6 = await asyncio.gather(
+        motor5.get_current_position_user(),
+        motor6.get_current_position_user(),
+    )
+    await asyncio.gather(
+        motor5.move_to_position_abs_user(
+            pos_mot5 + motor5_delta,
+            speed_user=100000.0 * speed / 100.0,
+            wait=True,
+        ),
+        motor6.move_to_position_abs_user(
+            pos_mot6 + motor6_delta,
+            speed_user=100000.0 * speed / 100.0,
+            wait=True,
+        ),
+    )
+
+def run_joint_move(angle_name, motor5_delta, motor6_delta, speed):
+    if motor5 is None or motor6 is None or motor_loop is None:
+        return "Motors 5 and 6 not initialized", 500
+    print(f"Action: Moving {angle_name}")
+    try:
+        future = asyncio.run_coroutine_threadsafe(
+            move_joint_axes(motor5_delta, motor6_delta, speed),
+            motor_loop,
+        )
+        future.result()
+        return f"Moved {angle_name}", 200
+    except Exception as e:
+        return f"Error: {e}", 500
+
 def move_servo_by(degrees):
     global current_servo_angle
     with servo_lock:
@@ -504,65 +536,27 @@ def rot_counter_clockwise():
         return "rot_counter_clockwise", 200
     except Exception as e: return f"Error: {e}", 500
 
-# --- MOTOR 5 ROUTES ---
+# --- ANGLE 5 ROUTES (MOTORS 5 AND 6 IN THE SAME DIRECTION) ---
 @app.route('/rot_clockwise2')
-def rot_clockwise2():
-    if motor5 is None or motor_loop is None: return "Motor not initialized", 500
-    print("Action: Rotating Motor 5 Clockwise")
-    try:
-        future_pos = asyncio.run_coroutine_threadsafe(motor5.get_current_position_user(), motor_loop)
-        pos_mot5 = future_pos.result()
-        future_move = asyncio.run_coroutine_threadsafe(motor5.move_to_position_abs_user(pos_mot5 + increments["motor5"], speed_user=100000.0 * speed_percent["motor5"] / 100.0, wait=True), motor_loop)
-        future_move.result()
-        return "rot_clockwise2", 200
-    except Exception as e: 
-        return f"Error: {e}", 500
+def angle5_clockwise():
+    step = increments["motor5"]
+    return run_joint_move("Angle 5 clockwise", step, step, speed_percent["motor5"])
 
 @app.route('/rot_counter_clockwise2')
-def rot_counter_clockwise2():
-    if motor5 is None or motor_loop is None: 
-        return "Motor not initialized", 500
-    print("Action: Rotating Motor 5 Counter-Clockwise")
-    try:
-        future_pos = asyncio.run_coroutine_threadsafe(motor5.get_current_position_user(), motor_loop)
-        pos_mot5 = future_pos.result()
-        future_move = asyncio.run_coroutine_threadsafe(
-            motor5.move_to_position_abs_user(pos_mot5 - increments["motor5"], speed_user=100000.0 * speed_percent["motor5"] / 100.0, wait=True), motor_loop
-        )
-        future_move.result()
-        return "rot_counter_clockwise2", 200
-    except Exception as e: 
-        return f"Error: {e}", 500
+def angle5_counter_clockwise():
+    step = -increments["motor5"]
+    return run_joint_move("Angle 5 counter-clockwise", step, step, speed_percent["motor5"])
 
-# --- MOTOR 6 ROUTES ---
+# --- ANGLE 6 ROUTES (MOTORS 5 AND 6 IN OPPOSITE DIRECTIONS) ---
 @app.route('/rot_clockwise3')
-def rot_clockwise3():
-    if motor6 is None or motor_loop is None: return "Motor not initialized", 500
-    print("Action: Rotating Motor 6 Clockwise")
-    try:
-        future_pos = asyncio.run_coroutine_threadsafe(motor6.get_current_position_user(), motor_loop)
-        pos_mot6 = future_pos.result()
-        future_move = asyncio.run_coroutine_threadsafe(motor6.move_to_position_abs_user(pos_mot6 + increments["motor6"], speed_user=100000.0 * speed_percent["motor6"] / 100.0, wait=True), motor_loop)
-        future_move.result()
-        return "rot_clockwise6", 200
-    except Exception as e: 
-        return f"Error: {e}", 500
+def angle6_clockwise():
+    step = increments["motor6"]
+    return run_joint_move("Angle 6 clockwise", step, -step, speed_percent["motor6"])
 
 @app.route('/rot_counter_clockwise3')
-def rot_counter_clockwise3():
-    if motor6 is None or motor_loop is None: 
-        return "Motor not initialized", 500
-    print("Action: Rotating Motor 6 Counter-Clockwise")
-    try:
-        future_pos = asyncio.run_coroutine_threadsafe(motor6.get_current_position_user(), motor_loop)
-        pos_mot6 = future_pos.result()
-        future_move = asyncio.run_coroutine_threadsafe(
-            motor6.move_to_position_abs_user(pos_mot6 - increments["motor6"], speed_user=100000.0 * speed_percent["motor6"] / 100.0, wait=True), motor_loop
-        )
-        future_move.result()
-        return "rot_counter_clockwise6", 200
-    except Exception as e: 
-        return f"Error: {e}", 500
+def angle6_counter_clockwise():
+    step = -increments["motor6"]
+    return run_joint_move("Angle 6 counter-clockwise", step, -step, speed_percent["motor6"])
 
 # --- MOTOR 7 ROUTES ---
 
