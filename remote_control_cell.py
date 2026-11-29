@@ -2,8 +2,8 @@ from flask import Flask, render_template_string, request
 import asyncio
 import threading
 import time
+from adafruit_servokit import ServoKit
 from mks_servo_can import CANInterface, Axis, RotaryKinematics, const
-import RPi.GPIO as GPIO # Added GPIO import
 
 app = Flask(__name__)
 
@@ -33,10 +33,10 @@ increments = INCREMENT_DEFAULTS.copy()
 #sudo ip link set can0 up
 #/home/jesus/.pyenv/versions/3.12.2/bin/python /home/jesus/Documents/project_arm/remote_control_cell.py
 
-# New variables for GPIO Servo tracking
-SERVO_PIN = 2
-servo_pwm = None
-current_servo_angle = 0  # Start at a neutral 90-degree position
+# PCA9685 servo configuration
+SERVO_CHANNEL = 15
+servo_kit = None
+current_servo_angle = 90  # Initial gripper position
 servo_lock = threading.Lock()
 
 HTML_TEMPLATE = """
@@ -209,7 +209,7 @@ HTML_TEMPLATE = """
 
         <!-- Motor 7 -->
         <div class="motor-card">
-            <div class="motor-title">Claw (GPIO Servo)</div>
+            <div class="motor-title">Claw (PCA9685 Servo)</div>
             <div class="btn-group">
                 <button class="btn" onclick="fetch('/open')">OPEN 🟢</button>
                 <button class="btn" onclick="fetch('/close')">CLOSE 🔴</button>
@@ -254,22 +254,13 @@ HTML_TEMPLATE = """
 </html>
 """
 
-def angle_to_duty_cycle(angle):
-    """Helper function to convert 0-180 degrees into a 50Hz PWM duty cycle"""
-    # 2.5% duty cycle is roughly 0 degrees, 12.5% is roughly 180 degrees
-    return 2.5 + (angle / 180.0) * 10.0
-
-def init_gpio_servo():
-    """Initializes the GPIO 3 pin for Servo PWM handling"""
-    global servo_pwm
-    GPIO.setmode(GPIO.BCM)  # Use BCM GPIO numbering layout
-    GPIO.setup(SERVO_PIN, GPIO.OUT)
-    
-    # Standard analog hobby servos run at 50Hz frequency
-    servo_pwm = GPIO.PWM(SERVO_PIN, 50)
-    servo_pwm.start(angle_to_duty_cycle(current_servo_angle))
-    time.sleep(0.3)
-    servo_pwm.ChangeDutyCycle(0) # Stop sending signal to prevent motor humming/shaking
+def init_pca9685_servo():
+    """Initializes the gripper servo on PCA9685 channel 15."""
+    global servo_kit
+    servo_kit = ServoKit(channels=16, address=0x40)
+    servo_kit.servo[SERVO_CHANNEL].set_pulse_width_range(1000, 2000)
+    servo_kit.servo[SERVO_CHANNEL].actuation_range = 180
+    servo_kit.servo[SERVO_CHANNEL].angle = current_servo_angle
 
 
 async def init_motor_async():
@@ -391,10 +382,11 @@ def move_servo_by(degrees):
         try:
             for _ in range(distance):
                 current_servo_angle += direction
-                servo_pwm.ChangeDutyCycle(angle_to_duty_cycle(current_servo_angle))
+                servo_kit.servo[SERVO_CHANNEL].angle = current_servo_angle
+                print(current_servo_angle)
                 time.sleep(interval)
         finally:
-            servo_pwm.ChangeDutyCycle(0)
+            print('end')
 
 # --- MOTOR 1 ROUTES ---
 @app.route('/forward')
@@ -576,13 +568,13 @@ def rot_counter_clockwise3():
 
 @app.route('/open')
 def open_servo():
-    print("Action: Opening GPIO Servo")
+    print("Action: Opening PCA9685 Servo")
     move_servo_by(increments["motor7"])
     return f"Opened to {current_servo_angle}", 200
 
 @app.route('/close')
 def close_servo():
-    print("Action: Closing GPIO Servo")
+    print("Action: Closing PCA9685 Servo")
     move_servo_by(-increments["motor7"])
     return f"Closed to {current_servo_angle}", 200
 
@@ -592,8 +584,8 @@ def stop():
     return "Stopped", 200
 
 if __name__ == '__main__':
-    # Initialize GPIO Pin Configuration
-    init_gpio_servo()
+    # Initialize PCA9685 servo configuration
+    init_pca9685_servo()
     t = threading.Thread(target=start_asyncio_loop, daemon=True)
     t.start()
     time.sleep(1)
