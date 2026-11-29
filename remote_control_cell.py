@@ -16,15 +16,28 @@ motor4 = None # Added motor4
 motor5 = None # Added motor5
 motor6 = None # Added motor6
 motor_loop = None
+speed_percent = {f"motor{i}": 100 for i in range(1, 8)}
+INCREMENT_DEFAULTS = {
+    "motor1": 200,
+    "motor2": 500,
+    "motor3": 400,
+    "motor4": 200,
+    "motor5": 250,
+    "motor6": 250,
+    "motor7": 50,
+}
+increments = INCREMENT_DEFAULTS.copy()
 
-#sudo ip link set down can0
+#sudo ip link set can0 down
 #sudo ip link set can0 type can bitrate 500000 restart-ms 100
-#sudo ip link set up can0
+#sudo ip link set can0 up
+#/home/jesus/.pyenv/versions/3.12.2/bin/python /home/jesus/Documents/project_arm/remote_control_cell.py
 
 # New variables for GPIO Servo tracking
 SERVO_PIN = 2
 servo_pwm = None
 current_servo_angle = 0  # Start at a neutral 90-degree position
+servo_lock = threading.Lock()
 
 HTML_TEMPLATE = """
 <!DOCTYPE html>
@@ -75,6 +88,18 @@ HTML_TEMPLATE = """
             display: flex;
             gap: 10px;
         }
+        .speed-control, .increment-control {
+            display: flex;
+            justify-content: space-between;
+            margin-top: 12px;
+            font-size: 14px;
+            font-weight: 600;
+        }
+        .speed-slider, .increment-slider {
+            width: 100%;
+            margin-top: 8px;
+            accent-color: #007aff;
+        }
         .btn {
             flex: 1;
             padding: 16px 8px;
@@ -111,6 +136,10 @@ HTML_TEMPLATE = """
                 <button class="btn" onclick="fetch('/forward')">FORWARD ⬆️</button>
                 <button class="btn" onclick="fetch('/backward')">BACKWARD ⬇️</button>
             </div>
+            <label class="speed-control" for="speed-1"><span>Speed</span><output id="speed-value-1">{{ speed_percent['motor1'] }}%</output></label>
+            <input class="speed-slider" id="speed-1" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor1'] }}" aria-label="Motor 1 speed" oninput="updateSpeedLabel(1, this.value)" onchange="setSpeed(1, this.value)">
+            <label class="increment-control" for="increment-1"><span>Increment</span><output id="increment-value-1">{{ increments['motor1'] }} units</output></label>
+            <input class="increment-slider" id="increment-1" type="range" min="10" max="200" step="10" value="{{ increments['motor1'] }}" aria-label="Motor 1 increment per press" oninput="updateIncrementLabel(1, this.value)" onchange="setIncrement(1, this.value)">
         </div>
         
         <!-- Motor 2 -->
@@ -120,6 +149,10 @@ HTML_TEMPLATE = """
                 <button class="btn" onclick="fetch('/upward')">UPWARD ⬆️</button>
                 <button class="btn" onclick="fetch('/downward')">DOWNWARD ⬇️</button>
             </div>
+            <label class="speed-control" for="speed-2"><span>Speed</span><output id="speed-value-2">{{ speed_percent['motor2'] }}%</output></label>
+            <input class="speed-slider" id="speed-2" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor2'] }}" aria-label="Motor 2 speed" oninput="updateSpeedLabel(2, this.value)" onchange="setSpeed(2, this.value)">
+            <label class="increment-control" for="increment-2"><span>Increment</span><output id="increment-value-2">{{ increments['motor2'] }} units</output></label>
+            <input class="increment-slider" id="increment-2" type="range" min="10" max="500" step="10" value="{{ increments['motor2'] }}" aria-label="Motor 2 increment per press" oninput="updateIncrementLabel(2, this.value)" onchange="setIncrement(2, this.value)">
         </div>
 
         <!-- Motor 3 -->
@@ -129,6 +162,10 @@ HTML_TEMPLATE = """
                 <button class="btn" onclick="fetch('/upward2')">UPWARD 2 ⬆️</button>
                 <button class="btn" onclick="fetch('/downward2')">DOWNWARD 2 ⬇️</button>
             </div>
+            <label class="speed-control" for="speed-3"><span>Speed</span><output id="speed-value-3">{{ speed_percent['motor3'] }}%</output></label>
+            <input class="speed-slider" id="speed-3" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor3'] }}" aria-label="Motor 3 speed" oninput="updateSpeedLabel(3, this.value)" onchange="setSpeed(3, this.value)">
+            <label class="increment-control" for="increment-3"><span>Increment</span><output id="increment-value-3">{{ increments['motor3'] }} units</output></label>
+            <input class="increment-slider" id="increment-3" type="range" min="10" max="400" step="10" value="{{ increments['motor3'] }}" aria-label="Motor 3 increment per press" oninput="updateIncrementLabel(3, this.value)" onchange="setIncrement(3, this.value)">
         </div>
         
         <!-- Motor 4 -->
@@ -138,6 +175,10 @@ HTML_TEMPLATE = """
                 <button class="btn" onclick="fetch('/rot_clockwise')">CW 🔄</button>
                 <button class="btn" onclick="fetch('/rot_counter_clockwise')">CCW 🔄</button>
             </div>
+            <label class="speed-control" for="speed-4"><span>Speed</span><output id="speed-value-4">{{ speed_percent['motor4'] }}%</output></label>
+            <input class="speed-slider" id="speed-4" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor4'] }}" aria-label="Motor 4 speed" oninput="updateSpeedLabel(4, this.value)" onchange="setSpeed(4, this.value)">
+            <label class="increment-control" for="increment-4"><span>Increment</span><output id="increment-value-4">{{ increments['motor4'] }} units</output></label>
+            <input class="increment-slider" id="increment-4" type="range" min="10" max="200" step="10" value="{{ increments['motor4'] }}" aria-label="Motor 4 increment per press" oninput="updateIncrementLabel(4, this.value)" onchange="setIncrement(4, this.value)">
         </div>
 
         <!-- Motor 5 -->
@@ -147,6 +188,10 @@ HTML_TEMPLATE = """
                 <button class="btn" onclick="fetch('/rot_clockwise2')">CW 2 🔄</button>
                 <button class="btn" onclick="fetch('/rot_counter_clockwise2')">CCW 2 🔄</button>
             </div>
+            <label class="speed-control" for="speed-5"><span>Speed</span><output id="speed-value-5">{{ speed_percent['motor5'] }}%</output></label>
+            <input class="speed-slider" id="speed-5" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor5'] }}" aria-label="Motor 5 speed" oninput="updateSpeedLabel(5, this.value)" onchange="setSpeed(5, this.value)">
+            <label class="increment-control" for="increment-5"><span>Increment</span><output id="increment-value-5">{{ increments['motor5'] }} units</output></label>
+            <input class="increment-slider" id="increment-5" type="range" min="10" max="250" step="10" value="{{ increments['motor5'] }}" aria-label="Motor 5 increment per press" oninput="updateIncrementLabel(5, this.value)" onchange="setIncrement(5, this.value)">
         </div>
         
         <!-- Motor 6 -->
@@ -156,20 +201,55 @@ HTML_TEMPLATE = """
                 <button class="btn" onclick="fetch('/rot_clockwise3')">CW 3 🔄</button>
                 <button class="btn" onclick="fetch('/rot_counter_clockwise3')">CCW 3 🔄</button>
             </div>
+            <label class="speed-control" for="speed-6"><span>Speed</span><output id="speed-value-6">{{ speed_percent['motor6'] }}%</output></label>
+            <input class="speed-slider" id="speed-6" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor6'] }}" aria-label="Motor 6 speed" oninput="updateSpeedLabel(6, this.value)" onchange="setSpeed(6, this.value)">
+            <label class="increment-control" for="increment-6"><span>Increment</span><output id="increment-value-6">{{ increments['motor6'] }} units</output></label>
+            <input class="increment-slider" id="increment-6" type="range" min="10" max="250" step="10" value="{{ increments['motor6'] }}" aria-label="Motor 6 increment per press" oninput="updateIncrementLabel(6, this.value)" onchange="setIncrement(6, this.value)">
         </div>
 
         <!-- Motor 7 -->
         <div class="motor-card">
-            <div class="motor-title">Motor 7 (GPIO Servo)</div>
+            <div class="motor-title">Claw (GPIO Servo)</div>
             <div class="btn-group">
                 <button class="btn" onclick="fetch('/open')">OPEN 🟢</button>
                 <button class="btn" onclick="fetch('/close')">CLOSE 🔴</button>
             </div>
+            <label class="speed-control" for="speed-7"><span>Speed</span><output id="speed-value-7">{{ speed_percent['motor7'] }}%</output></label>
+            <input class="speed-slider" id="speed-7" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor7'] }}" aria-label="Claw speed" oninput="updateSpeedLabel(7, this.value)" onchange="setSpeed(7, this.value)">
+            <label class="increment-control" for="increment-7"><span>Increment</span><output id="increment-value-7">{{ increments['motor7'] }}°</output></label>
+            <input class="increment-slider" id="increment-7" type="range" min="5" max="50" step="5" value="{{ increments['motor7'] }}" aria-label="Claw increment per press" oninput="updateIncrementLabel(7, this.value)" onchange="setIncrement(7, this.value)">
         </div>
 
         <!-- Emergency Stop -->
         <button class="btn btn-stop" onclick="fetch('/stop')">EMERGENCY STOP 🛑</button>
     </div>
+    <script>
+        function updateSpeedLabel(motorId, value) {
+            document.getElementById('speed-value-' + motorId).value = value + '%';
+        }
+        function setSpeed(motorId, value) {
+            fetch('/speed?motor=' + motorId + '&value=' + value, { method: 'POST' })
+                .then(response => {
+                    if (!response.ok) {
+                        return response.text().then(message => { throw new Error(message); });
+                    }
+                })
+                .catch(error => alert('Unable to update speed: ' + error.message));
+        }
+        function updateIncrementLabel(motorId, value) {
+            const unit = motorId === 7 ? '°' : ' units';
+            document.getElementById('increment-value-' + motorId).value = value + unit;
+        }
+        function setIncrement(motorId, value) {
+            fetch('/increment?motor=' + motorId + '&value=' + value, { method: 'POST' })
+                .then(response => {
+                    if (!response.ok) {
+                        return response.text().then(message => { throw new Error(message); });
+                    }
+                })
+                .catch(error => alert('Unable to update increment: ' + error.message));
+        }
+    </script>
 </body>
 </html>
 """
@@ -256,7 +336,65 @@ def start_asyncio_loop():
 
 @app.route('/')
 def index():
-    return render_template_string(HTML_TEMPLATE)
+    return render_template_string(HTML_TEMPLATE, speed_percent=speed_percent, increments=increments)
+
+@app.route('/speed', methods=['POST'])
+def set_motor_speed():
+    motor_num = request.args.get('motor')
+    try:
+        value = int(request.args.get('value', ''))
+    except ValueError:
+        return "Speed must be an integer from 10 to 100", 400
+
+    motor_key = f"motor{motor_num}"
+    if motor_key not in speed_percent:
+        return "Invalid motor ID", 400
+    if not 10 <= value <= 100:
+        return "Speed must be between 10 and 100", 400
+
+    speed_percent[motor_key] = value
+    return f"{motor_key} speed set to {value}%", 200
+
+@app.route('/increment', methods=['POST'])
+def set_motor_increment():
+    motor_num = request.args.get('motor')
+    try:
+        value = int(request.args.get('value', ''))
+    except ValueError:
+        return "Increment must be a whole number", 400
+
+    motor_key = f"motor{motor_num}"
+    if motor_key not in increments:
+        return "Invalid motor ID", 400
+
+    minimum = 5 if motor_key == "motor7" else 10
+    step = 5 if motor_key == "motor7" else 10
+    maximum = INCREMENT_DEFAULTS[motor_key]
+    if value < minimum or value > maximum or (value - minimum) % step:
+        return f"Increment must be between {minimum} and {maximum} in steps of {step}", 400
+
+    increments[motor_key] = value
+    return f"{motor_key} increment set to {value}", 200
+
+def move_servo_by(degrees):
+    global current_servo_angle
+    with servo_lock:
+        target_angle = max(0, min(180, current_servo_angle + degrees))
+        distance = abs(target_angle - current_servo_angle)
+        if distance == 0:
+            return
+
+        speed = speed_percent["motor7"]
+        direction = 1 if target_angle > current_servo_angle else -1
+        duration = 0.5 * distance / INCREMENT_DEFAULTS["motor7"] * (100 / speed)
+        interval = duration / distance
+        try:
+            for _ in range(distance):
+                current_servo_angle += direction
+                servo_pwm.ChangeDutyCycle(angle_to_duty_cycle(current_servo_angle))
+                time.sleep(interval)
+        finally:
+            servo_pwm.ChangeDutyCycle(0)
 
 # --- MOTOR 1 ROUTES ---
 @app.route('/forward')
@@ -267,7 +405,7 @@ def forward():
         future_pos = asyncio.run_coroutine_threadsafe(motor1.get_current_position_user(), motor_loop)
         pos_mot1 = future_pos.result()
         future_move = asyncio.run_coroutine_threadsafe(
-            motor1.move_to_position_abs_user(pos_mot1 + 200, speed_user=100000.0, wait=True), motor_loop
+            motor1.move_to_position_abs_user(pos_mot1 + increments["motor1"], speed_user=100000.0 * speed_percent["motor1"] / 100.0, wait=True), motor_loop
         )
         future_move.result()
         return "Forward", 200
@@ -281,7 +419,7 @@ def backward():
         future_pos = asyncio.run_coroutine_threadsafe(motor1.get_current_position_user(), motor_loop)
         pos_mot1 = future_pos.result()
         future_move = asyncio.run_coroutine_threadsafe(
-            motor1.move_to_position_abs_user(pos_mot1 - 200, speed_user=100000.0, wait=True), motor_loop
+            motor1.move_to_position_abs_user(pos_mot1 - increments["motor1"], speed_user=100000.0 * speed_percent["motor1"] / 100.0, wait=True), motor_loop
         )
         future_move.result()
         return "Backward", 200
@@ -296,7 +434,7 @@ def upward():
         future_pos = asyncio.run_coroutine_threadsafe(motor2.get_current_position_user(), motor_loop)
         pos_mot2 = future_pos.result()
         future_move = asyncio.run_coroutine_threadsafe(
-            motor2.move_to_position_abs_user(pos_mot2 - 500, speed_user=100000.0, wait=True), motor_loop
+            motor2.move_to_position_abs_user(pos_mot2 - increments["motor2"], speed_user=100000.0 * speed_percent["motor2"] / 100.0, wait=True), motor_loop
         )
         future_move.result()
         return "upward", 200
@@ -310,7 +448,7 @@ def downward():
         future_pos = asyncio.run_coroutine_threadsafe(motor2.get_current_position_user(), motor_loop)
         pos_mot2 = future_pos.result()
         future_move = asyncio.run_coroutine_threadsafe(
-            motor2.move_to_position_abs_user(pos_mot2 + 500, speed_user=100000.0, wait=True), motor_loop
+            motor2.move_to_position_abs_user(pos_mot2 + increments["motor2"], speed_user=100000.0 * speed_percent["motor2"] / 100.0, wait=True), motor_loop
         )
         future_move.result()
         return "downward", 200
@@ -325,7 +463,7 @@ def upward2():
         future_pos = asyncio.run_coroutine_threadsafe(motor3.get_current_position_user(), motor_loop)
         pos_mot3 = future_pos.result()
         future_move = asyncio.run_coroutine_threadsafe(
-            motor3.move_to_position_abs_user(pos_mot3 - 400, speed_user=100000.0, wait=True), motor_loop
+            motor3.move_to_position_abs_user(pos_mot3 - increments["motor3"], speed_user=100000.0 * speed_percent["motor3"] / 100.0, wait=True), motor_loop
         )
         future_move.result()
         return "upward2", 200
@@ -339,7 +477,7 @@ def downward2():
         future_pos = asyncio.run_coroutine_threadsafe(motor3.get_current_position_user(), motor_loop)
         pos_mot3 = future_pos.result()
         future_move = asyncio.run_coroutine_threadsafe(
-            motor3.move_to_position_abs_user(pos_mot3 + 400, speed_user=100000.0, wait=True), motor_loop
+            motor3.move_to_position_abs_user(pos_mot3 + increments["motor3"], speed_user=100000.0 * speed_percent["motor3"] / 100.0, wait=True), motor_loop
         )
         future_move.result()
         return "downward2", 200
@@ -354,7 +492,7 @@ def rot_clockwise():
         future_pos = asyncio.run_coroutine_threadsafe(motor4.get_current_position_user(), motor_loop)
         pos_mot4 = future_pos.result()
         future_move = asyncio.run_coroutine_threadsafe(
-            motor4.move_to_position_abs_user(pos_mot4 + 200, speed_user=100000.0, wait=True), motor_loop
+            motor4.move_to_position_abs_user(pos_mot4 + increments["motor4"], speed_user=100000.0 * speed_percent["motor4"] / 100.0, wait=True), motor_loop
         )
         future_move.result()
         return "rot_clockwise", 200
@@ -368,7 +506,7 @@ def rot_counter_clockwise():
         future_pos = asyncio.run_coroutine_threadsafe(motor4.get_current_position_user(), motor_loop)
         pos_mot4 = future_pos.result()
         future_move = asyncio.run_coroutine_threadsafe(
-            motor4.move_to_position_abs_user(pos_mot4 - 200, speed_user=100000.0, wait=True), motor_loop
+            motor4.move_to_position_abs_user(pos_mot4 - increments["motor4"], speed_user=100000.0 * speed_percent["motor4"] / 100.0, wait=True), motor_loop
         )
         future_move.result()
         return "rot_counter_clockwise", 200
@@ -382,7 +520,7 @@ def rot_clockwise2():
     try:
         future_pos = asyncio.run_coroutine_threadsafe(motor5.get_current_position_user(), motor_loop)
         pos_mot5 = future_pos.result()
-        future_move = asyncio.run_coroutine_threadsafe(motor5.move_to_position_abs_user(pos_mot5 + 250, speed_user=100000.0, wait=True), motor_loop)
+        future_move = asyncio.run_coroutine_threadsafe(motor5.move_to_position_abs_user(pos_mot5 + increments["motor5"], speed_user=100000.0 * speed_percent["motor5"] / 100.0, wait=True), motor_loop)
         future_move.result()
         return "rot_clockwise2", 200
     except Exception as e: 
@@ -397,7 +535,7 @@ def rot_counter_clockwise2():
         future_pos = asyncio.run_coroutine_threadsafe(motor5.get_current_position_user(), motor_loop)
         pos_mot5 = future_pos.result()
         future_move = asyncio.run_coroutine_threadsafe(
-            motor5.move_to_position_abs_user(pos_mot5 - 250, speed_user=100000.0, wait=True), motor_loop
+            motor5.move_to_position_abs_user(pos_mot5 - increments["motor5"], speed_user=100000.0 * speed_percent["motor5"] / 100.0, wait=True), motor_loop
         )
         future_move.result()
         return "rot_counter_clockwise2", 200
@@ -412,7 +550,7 @@ def rot_clockwise3():
     try:
         future_pos = asyncio.run_coroutine_threadsafe(motor6.get_current_position_user(), motor_loop)
         pos_mot6 = future_pos.result()
-        future_move = asyncio.run_coroutine_threadsafe(motor6.move_to_position_abs_user(pos_mot6 + 250, speed_user=100000.0, wait=True), motor_loop)
+        future_move = asyncio.run_coroutine_threadsafe(motor6.move_to_position_abs_user(pos_mot6 + increments["motor6"], speed_user=100000.0 * speed_percent["motor6"] / 100.0, wait=True), motor_loop)
         future_move.result()
         return "rot_clockwise6", 200
     except Exception as e: 
@@ -427,7 +565,7 @@ def rot_counter_clockwise3():
         future_pos = asyncio.run_coroutine_threadsafe(motor6.get_current_position_user(), motor_loop)
         pos_mot6 = future_pos.result()
         future_move = asyncio.run_coroutine_threadsafe(
-            motor6.move_to_position_abs_user(pos_mot6 - 250, speed_user=100000.0, wait=True), motor_loop
+            motor6.move_to_position_abs_user(pos_mot6 - increments["motor6"], speed_user=100000.0 * speed_percent["motor6"] / 100.0, wait=True), motor_loop
         )
         future_move.result()
         return "rot_counter_clockwise6", 200
@@ -438,23 +576,14 @@ def rot_counter_clockwise3():
 
 @app.route('/open')
 def open_servo():
-    global current_servo_angle
-    print("Action: Opening GPIO Servo (+10 deg)")
-    # Enforce safe physical boundaries (0 to 180 degrees)
-    current_servo_angle = min(180, current_servo_angle + 50)
-    servo_pwm.ChangeDutyCycle(angle_to_duty_cycle(current_servo_angle))
-    time.sleep(0.5)              # Give the servo motor time to spin to position
-    servo_pwm.ChangeDutyCycle(0)   # Jitter prevention cut-off
+    print("Action: Opening GPIO Servo")
+    move_servo_by(increments["motor7"])
     return f"Opened to {current_servo_angle}", 200
 
 @app.route('/close')
 def close_servo():
-    global current_servo_angle
-    print("Action: Closing GPIO Servo (-10 deg)")
-    current_servo_angle = max(0, current_servo_angle - 50)
-    servo_pwm.ChangeDutyCycle(angle_to_duty_cycle(current_servo_angle))
-    time.sleep(0.5)
-    servo_pwm.ChangeDutyCycle(0)
+    print("Action: Closing GPIO Servo")
+    move_servo_by(-increments["motor7"])
     return f"Closed to {current_servo_angle}", 200
 
 @app.route('/stop')
