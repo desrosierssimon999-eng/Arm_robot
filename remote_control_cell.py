@@ -7,6 +7,7 @@ import time
 from adafruit_servokit import ServoKit
 from mks_servo_can import CANInterface, Axis, RotaryKinematics, const
 from arm_kinematics import (
+    DH_PARAMETERS,
     forward_kinematics,
     forward_kinematics_points,
     inverse_kinematics_xyz,
@@ -217,6 +218,12 @@ HTML_TEMPLATE = """
             margin: 2px 4px 6px;
         }
         .robot-view { display: block; width: 100%; height: auto; }
+        .view-hint {
+            color: #636366;
+            font-size: 12px;
+            line-height: 1.4;
+            margin-top: 8px;
+        }
         .visual-legend {
             display: flex;
             flex-wrap: wrap;
@@ -230,6 +237,29 @@ HTML_TEMPLATE = """
         .legend-current { background: #007aff; }
         .legend-predicted { background: #34c759; }
         .legend-target { background: #ff3b30; }
+        .segment-details { margin-top: 14px; }
+        .segment-details h3 {
+            color: #1c1c1e;
+            font-size: 14px;
+            margin-bottom: 6px;
+        }
+        .segment-table-scroll { overflow-x: auto; }
+        .segment-table {
+            border-collapse: collapse;
+            font-size: 12px;
+            min-width: 700px;
+            width: 100%;
+        }
+        .segment-table th, .segment-table td {
+            border-bottom: 1px solid #e5e5ea;
+            padding: 7px 9px;
+            text-align: right;
+            white-space: nowrap;
+        }
+        .segment-table th:first-child, .segment-table td:first-child {
+            text-align: left;
+        }
+        .segment-table thead { color: #636366; }
         .target-form {
             display: grid;
             grid-template-columns: repeat(3, minmax(75px, 1fr)) auto;
@@ -338,21 +368,42 @@ HTML_TEMPLATE = """
             <div class="visual-heading">
                 <div>
                     <h2>DH Robot Model &amp; Target Point</h2>
-                    <p class="pose-status" id="pose-status" role="status">Reference pose: all six joint angles are 0°.</p>
+                    <p class="pose-status" id="pose-status" role="status">Reference model, not measured: all six joint angles are 0°. Refresh live pose to show encoder-based joint positions.</p>
                 </div>
                 <button class="visual-button secondary" type="button" onclick="loadRobotPose()">Refresh live pose</button>
             </div>
             <div class="visual-grid">
-                <div class="view-card"><h3>Top view · X / Y</h3><svg class="robot-view" id="view-top" viewBox="0 0 640 420" role="img" aria-label="Top view of the robot"></svg></div>
+                <div class="view-card"><h3>Top view · X / Y (Z collapsed)</h3><svg class="robot-view" id="view-top" viewBox="0 0 640 420" role="img" aria-label="Top view of the robot; vertical height is hidden"></svg></div>
                 <div class="view-card"><h3>Front view · X / Z</h3><svg class="robot-view" id="view-front" viewBox="0 0 640 420" role="img" aria-label="Front view of the robot"></svg></div>
                 <div class="view-card"><h3>Side view · Y / Z</h3><svg class="robot-view" id="view-side" viewBox="0 0 640 420" role="img" aria-label="Side view of the robot"></svg></div>
                 <div class="view-card"><h3>3D isometric view</h3><svg class="robot-view" id="view-3d" viewBox="0 0 640 420" role="img" aria-label="Isometric view of the robot"></svg></div>
             </div>
+            <p class="view-hint">Top view projects away Z, so joints at different heights can overlap. In the zero-angle reference pose, J2 and J3 share X/Y but are 260.986 mm apart in Z. The lines connect DH frame origins; they do not show joint rotation axes. Use the front and side views to see vertical separation.</p>
             <div class="visual-legend" aria-label="Robot pose legend">
                 <span class="legend-item"><span class="legend-swatch legend-current"></span>Current pose</span>
                 <span class="legend-item"><span class="legend-swatch legend-predicted"></span>Predicted pose (not moved)</span>
                 <span class="legend-item"><span class="legend-swatch legend-target"></span>Desired target</span>
             </div>
+            <section class="segment-details" aria-label="DH segment details">
+                <h3>Segment dimensions, offsets &amp; angles</h3>
+                <div class="segment-table-scroll">
+                    <table class="segment-table">
+                        <thead>
+                            <tr>
+                                <th scope="col">Segment / joint</th>
+                                <th scope="col">a (mm)</th>
+                                <th scope="col">d offset (mm)</th>
+                                <th scope="col">α (°)</th>
+                                <th scope="col">θ offset (°)</th>
+                                <th scope="col">Current q (°)</th>
+                                <th scope="col">Preview q (°)</th>
+                            </tr>
+                        </thead>
+                        <tbody id="segment-details-body"></tbody>
+                    </table>
+                </div>
+                <p class="control-hint">Modified DH convention: a is link length, d is link offset, α is fixed twist, θ offset is the model offset, and q is the joint angle (DH θ = q + θ offset).</p>
+            </section>
             <p class="control-hint">Enter XYZ offsets from the live tool position. The preview uses the same inverse-kinematics calculation and 5° joint-change limit as Cartesian jog; tool orientation may change. It only reads motor positions and never commands movement.</p>
             <form class="target-form" id="target-form">
                 <label for="target-dx">ΔX (mm)<input id="target-dx" type="number" step="any" value="5" required></label>
@@ -530,6 +581,9 @@ HTML_TEMPLATE = """
         let armPoints = {{ reference_points|tojson }};
         let predictedArmPoints = null;
         let targetPoint = null;
+        const dhParameters = {{ dh_parameters|tojson }};
+        let currentJointDegrees = Array(6).fill(0);
+        let predictedJointDegrees = null;
         const robotViews = [
             { id: 'view-top', project: ([x, y]) => [x, y], axes: 'X / Y' },
             { id: 'view-front', project: ([x, , z]) => [x, z], axes: 'X / Z' },
@@ -542,6 +596,24 @@ HTML_TEMPLATE = """
                 .map((angle, index) => `J${index + 1} ${angle.toFixed(1)}°`)
                 .join(' · ');
             return `Live pose · tool X ${xyz[0].toFixed(1)}, Y ${xyz[1].toFixed(1)}, Z ${xyz[2].toFixed(1)} mm\nJoint angles · ${joints}`;
+        }
+
+        function renderSegmentDetails() {
+            document.getElementById('segment-details-body').innerHTML =
+                dhParameters.map(([alpha, a, d, thetaOffset], index) => {
+                    const predicted = predictedJointDegrees
+                        ? predictedJointDegrees[index].toFixed(1)
+                        : '—';
+                    return `<tr>
+                        <th scope="row">L${index + 1} / J${index + 1}</th>
+                        <td>${a}</td>
+                        <td>${d}</td>
+                        <td>${alpha.toFixed(1)}</td>
+                        <td>${thetaOffset.toFixed(1)}</td>
+                        <td>${currentJointDegrees[index].toFixed(1)}</td>
+                        <td>${predicted}</td>
+                    </tr>`;
+                }).join('');
         }
 
         function renderRobotViews() {
@@ -591,6 +663,15 @@ HTML_TEMPLATE = """
                         drawing += `<circle cx="${point[0]}" cy="${point[1]}" r="${index === 0 ? 8 : 6}" fill="#ffffff" stroke="#34c759" stroke-width="4"/>`;
                     });
                 }
+                const jointLabelOffsets = [
+                    [10, -12], [10, 18], [10, -12],
+                    [-10, 18], [10, -12], [-10, 18]
+                ];
+                screenArm.slice(1).forEach((point, index) => {
+                    const [offsetX, offsetY] = jointLabelOffsets[index];
+                    const anchor = offsetX < 0 ? 'end' : 'start';
+                    drawing += `<text x="${point[0] + offsetX}" y="${point[1] + offsetY}" fill="#0056b3" font-size="14" font-weight="700" text-anchor="${anchor}" dominant-baseline="middle" paint-order="stroke" stroke="#fafafa" stroke-width="4" stroke-linejoin="round">J${index + 1}</text>`;
+                });
                 if (projectedTarget) {
                     const target = screenPoint(projectedTarget);
                     const tool = screenArm[screenArm.length - 1];
@@ -607,8 +688,10 @@ HTML_TEMPLATE = """
             const status = document.getElementById('pose-status');
             status.textContent = 'Reading live robot pose…';
             predictedArmPoints = null;
+            predictedJointDegrees = null;
             targetPoint = null;
             document.getElementById('target-status').textContent = 'No target preview.';
+            renderSegmentDetails();
             renderRobotViews();
             try {
                 const response = await fetch('/robot-state');
@@ -617,6 +700,8 @@ HTML_TEMPLATE = """
                     throw new Error(result.error || 'Unable to read robot pose');
                 }
                 armPoints = result.points;
+                currentJointDegrees = result.joint_degrees;
+                renderSegmentDetails();
                 status.textContent = formatLivePoseStatus(
                     result.xyz,
                     result.joint_degrees
@@ -637,7 +722,9 @@ HTML_TEMPLATE = """
                 return;
             }
             predictedArmPoints = null;
+            predictedJointDegrees = null;
             targetPoint = null;
+            renderSegmentDetails();
             renderRobotViews();
             document.getElementById('target-status').textContent = 'Calculating predicted arm pose…';
             const query = new URLSearchParams({
@@ -654,6 +741,9 @@ HTML_TEMPLATE = """
                 armPoints = result.current_points;
                 predictedArmPoints = result.predicted_points;
                 targetPoint = result.target_xyz;
+                currentJointDegrees = result.current_joint_degrees;
+                predictedJointDegrees = result.predicted_joint_degrees;
+                renderSegmentDetails();
                 document.getElementById('pose-status').textContent =
                     formatLivePoseStatus(
                         result.current_xyz,
@@ -666,7 +756,9 @@ HTML_TEMPLATE = """
                 renderRobotViews();
             } catch (error) {
                 predictedArmPoints = null;
+                predictedJointDegrees = null;
                 targetPoint = null;
+                renderSegmentDetails();
                 document.getElementById('target-status').textContent =
                     `Unable to preview target: ${error.message}`;
                 renderRobotViews();
@@ -675,11 +767,14 @@ HTML_TEMPLATE = """
 
         document.getElementById('clear-target').addEventListener('click', () => {
             predictedArmPoints = null;
+            predictedJointDegrees = null;
             targetPoint = null;
             document.getElementById('target-status').textContent = 'No target preview.';
+            renderSegmentDetails();
             renderRobotViews();
         });
 
+        renderSegmentDetails();
         renderRobotViews();
     </script>
 </body>
@@ -788,6 +883,7 @@ def index():
         speed_percent=speed_percent,
         increments=increments,
         reference_points=forward_kinematics_points((0.0,) * 6),
+        dh_parameters=DH_PARAMETERS,
     )
 
 @app.route('/speed', methods=['POST'])
@@ -1086,6 +1182,7 @@ def cartesian_preview():
                 predicted_points=predicted_points,
                 current_xyz=current_xyz,
                 current_joint_degrees=joint_degrees,
+                predicted_joint_degrees=target_joint_degrees,
                 target_xyz=target_xyz,
                 joint_delta_degrees=joint_delta_degrees,
             )

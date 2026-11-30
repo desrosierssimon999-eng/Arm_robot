@@ -46,10 +46,17 @@ class CartesianPreviewTests(unittest.TestCase):
         self.assertEqual(len(result["current_points"]), 7)
         self.assertEqual(len(result["predicted_points"]), 7)
         self.assertEqual(len(result["current_joint_degrees"]), 6)
+        self.assertEqual(len(result["predicted_joint_degrees"]), 6)
         for actual, expected in zip(
             result["current_joint_degrees"], current_joint_degrees
         ):
             self.assertAlmostEqual(actual, expected)
+        for predicted, current, delta in zip(
+            result["predicted_joint_degrees"],
+            result["current_joint_degrees"],
+            result["joint_delta_degrees"],
+        ):
+            self.assertAlmostEqual(predicted, current + delta)
         self.assertAlmostEqual(result["target_xyz"][0] - result["current_xyz"][0], 5.0)
         self.assertAlmostEqual(result["target_xyz"][1], result["current_xyz"][1])
         self.assertAlmostEqual(result["target_xyz"][2], result["current_xyz"][2])
