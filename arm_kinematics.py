@@ -18,8 +18,17 @@ class UnreachableTargetError(ValueError):
     """Raised when the requested Cartesian position cannot be solved."""
 
 
+class JointMotionLimitError(ValueError):
+    """Raised when an XYZ target requires too much joint motion."""
+
+
 def forward_kinematics(joint_angles):
     """Return the end-effector XYZ position for six joint angles in radians."""
+    return forward_kinematics_points(joint_angles)[-1]
+
+
+def forward_kinematics_points(joint_angles):
+    """Return the base and DH-frame XYZ positions for six joint angles in radians."""
     if len(joint_angles) != 6:
         raise ValueError("Exactly six joint angles are required")
 
@@ -29,6 +38,7 @@ def forward_kinematics(joint_angles):
         [0.0, 0.0, 1.0, 0.0],
         [0.0, 0.0, 0.0, 1.0],
     ]
+    points = [(0.0, 0.0, 0.0)]
 
     for angle, (alpha_deg, a, d, theta_offset_deg) in zip(
         joint_angles, DH_PARAMETERS
@@ -51,7 +61,9 @@ def forward_kinematics(joint_angles):
             for row in range(4)
         ]
 
-    return tuple(transform[row][3] for row in range(3))
+        points.append(tuple(transform[row][3] for row in range(3)))
+
+    return tuple(points)
 
 
 def _solve_3x3(matrix, vector):
@@ -81,32 +93,51 @@ def inverse_kinematics_xyz(
     current_joint_angles,
     tolerance_mm=0.25,
     max_iterations=100,
+    max_joint_change_degrees=5.0,
 ):
-    """Solve XYZ translation while holding joints 4-6 at their current angles.
+    """Solve XYZ translation using all six joints; tool orientation may change.
 
-    The returned tuple contains six angles in radians. A damped least-squares
-    Jacobian is used to update only joints 1-3; the wrist orientation is kept.
+    The returned tuple contains six angles in radians. Damped least squares
+    distributes translation across all joints, subject to a per-joint change
+    limit relative to the starting pose.
     """
     if len(target_xyz) != 3 or len(current_joint_angles) != 6:
         raise ValueError("XYZ target and six current joint angles are required")
-    if not all(math.isfinite(value) for value in (*target_xyz, *current_joint_angles)):
+    if not all(
+        math.isfinite(value)
+        for value in (*target_xyz, *current_joint_angles, max_joint_change_degrees)
+    ):
         raise ValueError("Target and joint angles must be finite")
+    if max_joint_change_degrees <= 0.0:
+        raise ValueError("Maximum joint change must be greater than zero")
 
     target = tuple(float(value) for value in target_xyz)
     angles = [float(value) for value in current_joint_angles]
+    starting_angles = tuple(angles)
     damping = 0.05
     finite_difference = 1e-5
-    max_joint_step = math.radians(8.0)
+    max_joint_change = math.radians(max_joint_change_degrees)
+    max_joint_step = min(math.radians(8.0), max_joint_change)
 
     for _ in range(max_iterations):
         position = forward_kinematics(angles)
         error = tuple(target[axis] - position[axis] for axis in range(3))
         error_norm = math.sqrt(sum(component * component for component in error))
         if error_norm <= tolerance_mm:
+            joint_changes = tuple(
+                angles[joint] - starting_angles[joint] for joint in range(6)
+            )
+            largest_change = max(range(6), key=lambda joint: abs(joint_changes[joint]))
+            if abs(joint_changes[largest_change]) > max_joint_change + 1e-12:
+                raise JointMotionLimitError(
+                    f"Target requires joint {largest_change + 1} to change by "
+                    f"{math.degrees(joint_changes[largest_change]):.2f} degrees; "
+                    f"limit is {max_joint_change_degrees:.2f} degrees"
+                )
             return tuple(angles)
 
-        jacobian = [[0.0] * 3 for _ in range(3)]
-        for joint in range(3):
+        jacobian = [[0.0] * 6 for _ in range(3)]
+        for joint in range(6):
             plus_angles = angles.copy()
             minus_angles = angles.copy()
             plus_angles[joint] += finite_difference
@@ -120,7 +151,7 @@ def inverse_kinematics_xyz(
 
         normal_matrix = [
             [
-                sum(jacobian[row][joint] * jacobian[col][joint] for joint in range(3))
+                sum(jacobian[row][joint] * jacobian[col][joint] for joint in range(6))
                 + (damping * damping if row == col else 0.0)
                 for col in range(3)
             ]
@@ -129,13 +160,13 @@ def inverse_kinematics_xyz(
         correction = _solve_3x3(normal_matrix, error)
         joint_steps = [
             sum(jacobian[axis][joint] * correction[axis] for axis in range(3))
-            for joint in range(3)
+            for joint in range(6)
         ]
         largest_step = max(abs(step) for step in joint_steps)
         if largest_step > max_joint_step:
             scale = max_joint_step / largest_step
             joint_steps = [step * scale for step in joint_steps]
-        for joint in range(3):
+        for joint in range(6):
             angles[joint] += joint_steps[joint]
 
     final_position = forward_kinematics(angles)

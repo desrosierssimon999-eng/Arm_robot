@@ -1,13 +1,96 @@
-from flask import Flask, render_template_string, request
+from flask import Flask, jsonify, render_template_string, request
 import asyncio
+import logging
 import math
 import threading
 import time
 from adafruit_servokit import ServoKit
 from mks_servo_can import CANInterface, Axis, RotaryKinematics, const
-from arm_kinematics import forward_kinematics, inverse_kinematics_xyz
+from arm_kinematics import (
+    forward_kinematics,
+    forward_kinematics_points,
+    inverse_kinematics_xyz,
+)
 
 app = Flask(__name__)
+
+# LOW shows key events, MEDIUM adds actions, and HIGH adds diagnostic values.
+# Sections cover Flask/server, DH/IK calculations, and motors/CAN/gripper.
+# Set any LOG_SECTIONS entry to False to silence that part of the application.
+LOG_DETAIL_LEVEL = "HIGH"
+LOG_SECTIONS = {
+    "server": True,
+    "calculations": True,
+    "motor": True,
+}
+_LOG_DETAIL_RANK = {"LOW": 1, "MEDIUM": 2, "HIGH": 3}
+
+if LOG_DETAIL_LEVEL not in _LOG_DETAIL_RANK:
+    raise ValueError("LOG_DETAIL_LEVEL must be LOW, MEDIUM, or HIGH")
+
+_LOGGER = logging.getLogger("arm_robot")
+_LOGGER.setLevel(logging.DEBUG)
+_LOGGER.propagate = False
+if not _LOGGER.handlers:
+    _handler = logging.StreamHandler()
+    _handler.setFormatter(
+        logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s")
+    )
+    _LOGGER.addHandler(_handler)
+
+_werkzeug_logger = logging.getLogger("werkzeug")
+_werkzeug_logger.disabled = not LOG_SECTIONS["server"]
+_werkzeug_logger.setLevel(
+    logging.INFO if LOG_DETAIL_LEVEL in ("MEDIUM", "HIGH") else logging.WARNING
+)
+
+
+class _ComponentLogFilter(logging.Filter):
+    """Apply the app's section and detail settings to CAN-library log records."""
+
+    def filter(self, record):
+        is_calculation = (
+            record.name.startswith("mks_servo_can.kinematics")
+            or record.name.startswith("mks_servo_can.robot_kinematics")
+        )
+        section = "calculations" if is_calculation else "motor"
+        detail = (
+            "HIGH"
+            if record.levelno <= logging.DEBUG
+            else "MEDIUM"
+            if record.levelno <= logging.INFO
+            else "LOW"
+        )
+        return (
+            LOG_SECTIONS[section]
+            and _LOG_DETAIL_RANK[detail] <= _LOG_DETAIL_RANK[LOG_DETAIL_LEVEL]
+        )
+
+
+_CAN_LOGGER = logging.getLogger("mks_servo_can")
+_CAN_LOGGER.setLevel(logging.DEBUG)
+_CAN_LOGGER.propagate = False
+_CAN_LOGGER.disabled = False
+if not _CAN_LOGGER.handlers:
+    _can_handler = logging.StreamHandler()
+    _can_handler.setFormatter(
+        logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s")
+    )
+    _can_handler.addFilter(_ComponentLogFilter())
+    _CAN_LOGGER.addHandler(_can_handler)
+
+
+def log_event(section, detail, message, *, severity=logging.INFO):
+    """Write an application log when its section and detail are enabled."""
+    if section not in LOG_SECTIONS:
+        raise ValueError(f"Unknown log section: {section}")
+    if detail not in _LOG_DETAIL_RANK:
+        raise ValueError(f"Unknown log detail level: {detail}")
+    if not LOG_SECTIONS[section]:
+        return
+    if _LOG_DETAIL_RANK[detail] <= _LOG_DETAIL_RANK[LOG_DETAIL_LEVEL]:
+        _LOGGER.log(severity, "[%s] %s", section.upper(), message)
+
 
 # Variables globales
 can_if = None
@@ -31,11 +114,12 @@ INCREMENT_DEFAULTS = {
 increments = INCREMENT_DEFAULTS.copy()
 JOINT_GEAR_RATIOS = (13.5, 150.0, 150.0, 48.0, 67.82, 67.82)
 # Set each sign to 1 or -1 after verifying motor rotation against DH +.
-MOTOR_DIRECTION_SIGNS = (None, None, None, None, None, None)
+MOTOR_DIRECTION_SIGNS = (1, 1, 1, 1, 1, 1)
 # Set these joint angles when motor encoder position is zero; None prevents uncalibrated motion.
-JOINT_ZERO_OFFSETS_DEGREES = None
+JOINT_ZERO_OFFSETS_DEGREES = (0, 0, 0, 0, 0, 0)
 CARTESIAN_STEP_MM = 5.0
 CARTESIAN_JOINT_SPEED_DEG_PER_SEC = 5.0
+MAX_CARTESIAN_JOINT_CHANGE_DEGREES = 5.0
 cartesian_lock = threading.Lock()
 
 #sudo ip link set can0 down
@@ -94,8 +178,99 @@ HTML_TEMPLATE = """
             font-size: 13px;
             line-height: 1.4;
         }
+        .visual-card {
+            background: #ffffff;
+            border-radius: 14px;
+            padding: 14px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.05);
+        }
+        .visual-heading, .visual-actions {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+        }
+        .visual-heading { margin-bottom: 10px; }
+        .visual-heading h2 { font-size: 18px; }
+        .pose-status, .target-status {
+            color: #636366;
+            font-size: 13px;
+            line-height: 1.4;
+            margin-top: 6px;
+        }
+        .pose-status { overflow-wrap: anywhere; white-space: pre-line; }
+        .visual-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 12px;
+        }
+        .view-card {
+            min-width: 0;
+            border: 1px solid #e5e5ea;
+            border-radius: 10px;
+            padding: 8px;
+        }
+        .view-card h3 {
+            color: #636366;
+            font-size: 13px;
+            font-weight: 600;
+            margin: 2px 4px 6px;
+        }
+        .robot-view { display: block; width: 100%; height: auto; }
+        .visual-legend {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 12px;
+            margin-top: 10px;
+            color: #636366;
+            font-size: 12px;
+        }
+        .legend-item { display: inline-flex; align-items: center; gap: 5px; }
+        .legend-swatch { width: 10px; height: 10px; border-radius: 50%; }
+        .legend-current { background: #007aff; }
+        .legend-predicted { background: #34c759; }
+        .legend-target { background: #ff3b30; }
+        .target-form {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(75px, 1fr)) auto;
+            gap: 8px;
+            align-items: end;
+            margin-top: 12px;
+        }
+        .target-form label {
+            color: #636366;
+            display: flex;
+            flex-direction: column;
+            font-size: 12px;
+            gap: 4px;
+        }
+        .target-form input {
+            border: 1px solid #c7c7cc;
+            border-radius: 8px;
+            font: inherit;
+            min-width: 0;
+            padding: 9px;
+        }
+        .visual-button {
+            background: #007aff;
+            border: 0;
+            border-radius: 8px;
+            color: #fff;
+            cursor: pointer;
+            font: inherit;
+            font-weight: 600;
+            padding: 10px 12px;
+        }
+        .visual-button.secondary {
+            background: #e5e5ea;
+            color: #1c1c1e;
+        }
         @media (max-width: 700px) {
             .control-columns { grid-template-columns: 1fr; }
+            .visual-grid { grid-template-columns: 1fr; }
+            .visual-heading, .visual-actions { align-items: flex-start; flex-direction: column; }
+            .target-form { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+            .target-form button { grid-column: span 3; }
         }
 
         /* Motor Control Card Layout */
@@ -159,6 +334,37 @@ HTML_TEMPLATE = """
 <body>
     <div class="container">
         <h1>Remote Control</h1>
+        <section class="visual-card" aria-label="Robot visualizer">
+            <div class="visual-heading">
+                <div>
+                    <h2>DH Robot Model &amp; Target Point</h2>
+                    <p class="pose-status" id="pose-status" role="status">Reference pose: all six joint angles are 0°.</p>
+                </div>
+                <button class="visual-button secondary" type="button" onclick="loadRobotPose()">Refresh live pose</button>
+            </div>
+            <div class="visual-grid">
+                <div class="view-card"><h3>Top view · X / Y</h3><svg class="robot-view" id="view-top" viewBox="0 0 640 420" role="img" aria-label="Top view of the robot"></svg></div>
+                <div class="view-card"><h3>Front view · X / Z</h3><svg class="robot-view" id="view-front" viewBox="0 0 640 420" role="img" aria-label="Front view of the robot"></svg></div>
+                <div class="view-card"><h3>Side view · Y / Z</h3><svg class="robot-view" id="view-side" viewBox="0 0 640 420" role="img" aria-label="Side view of the robot"></svg></div>
+                <div class="view-card"><h3>3D isometric view</h3><svg class="robot-view" id="view-3d" viewBox="0 0 640 420" role="img" aria-label="Isometric view of the robot"></svg></div>
+            </div>
+            <div class="visual-legend" aria-label="Robot pose legend">
+                <span class="legend-item"><span class="legend-swatch legend-current"></span>Current pose</span>
+                <span class="legend-item"><span class="legend-swatch legend-predicted"></span>Predicted pose (not moved)</span>
+                <span class="legend-item"><span class="legend-swatch legend-target"></span>Desired target</span>
+            </div>
+            <p class="control-hint">Enter XYZ offsets from the live tool position. The preview uses the same inverse-kinematics calculation and 5° joint-change limit as Cartesian jog; tool orientation may change. It only reads motor positions and never commands movement.</p>
+            <form class="target-form" id="target-form">
+                <label for="target-dx">ΔX (mm)<input id="target-dx" type="number" step="any" value="5" required></label>
+                <label for="target-dy">ΔY (mm)<input id="target-dy" type="number" step="any" value="0" required></label>
+                <label for="target-dz">ΔZ (mm)<input id="target-dz" type="number" step="any" value="0" required></label>
+                <button class="visual-button" type="submit">Preview target pose</button>
+            </form>
+            <div class="visual-actions">
+                <p class="target-status" id="target-status" role="status">No target preview.</p>
+                <button class="visual-button secondary" id="clear-target" type="button">Clear target</button>
+            </div>
+        </section>
         <div class="control-columns">
         <section class="control-column" aria-label="Existing motor controls">
         <!-- Motor 1 -->
@@ -256,7 +462,7 @@ HTML_TEMPLATE = """
         <section class="control-column" aria-label="Cartesian X, Y, and Z jog controls">
             <div class="motor-card">
                 <div class="motor-title">Cartesian Tool Jog (X, Y, Z)</div>
-                <p class="control-hint">Each press moves the tool 5 mm in the arm base X, Y, or Z direction. Configure motor direction signs and DH zero offsets before enabling motion.</p>
+                <p class="control-hint">Each press moves the tool 5 mm in the arm base X, Y, or Z direction. The wrist may rotate to share the movement. A jog is rejected if any joint would move more than 5°. Configure motor direction signs and DH zero offsets before enabling motion.</p>
             </div>
             <div class="motor-card">
                 <div class="motor-title">Tool X</div>
@@ -320,6 +526,161 @@ HTML_TEMPLATE = """
                 })
                 .catch(error => alert('Unable to jog Cartesian axis: ' + error.message));
         }
+
+        let armPoints = {{ reference_points|tojson }};
+        let predictedArmPoints = null;
+        let targetPoint = null;
+        const robotViews = [
+            { id: 'view-top', project: ([x, y]) => [x, y], axes: 'X / Y' },
+            { id: 'view-front', project: ([x, , z]) => [x, z], axes: 'X / Z' },
+            { id: 'view-side', project: ([, y, z]) => [y, z], axes: 'Y / Z' },
+            { id: 'view-3d', project: ([x, y, z]) => [(x - y) * 0.707, z - (x + y) * 0.408], axes: 'isometric' }
+        ];
+
+        function formatLivePoseStatus(xyz, jointDegrees) {
+            const joints = jointDegrees
+                .map((angle, index) => `J${index + 1} ${angle.toFixed(1)}°`)
+                .join(' · ');
+            return `Live pose · tool X ${xyz[0].toFixed(1)}, Y ${xyz[1].toFixed(1)}, Z ${xyz[2].toFixed(1)} mm\nJoint angles · ${joints}`;
+        }
+
+        function renderRobotViews() {
+            robotViews.forEach(view => {
+                const svg = document.getElementById(view.id);
+                const projectedArm = armPoints.map(view.project);
+                const projectedPrediction = predictedArmPoints
+                    ? predictedArmPoints.map(view.project)
+                    : null;
+                const projectedTarget = targetPoint ? view.project(targetPoint) : null;
+                const allPoints = [
+                    ...projectedArm,
+                    ...(projectedPrediction || []),
+                    ...(projectedTarget ? [projectedTarget] : [])
+                ];
+                const xs = allPoints.map(point => point[0]);
+                const ys = allPoints.map(point => point[1]);
+                const minX = Math.min(...xs), maxX = Math.max(...xs);
+                const minY = Math.min(...ys), maxY = Math.max(...ys);
+                const spanX = Math.max(maxX - minX, 1);
+                const spanY = Math.max(maxY - minY, 1);
+                const padding = 48;
+                const scale = Math.min((640 - padding * 2) / spanX, (420 - padding * 2) / spanY);
+                const centerX = (minX + maxX) / 2;
+                const centerY = (minY + maxY) / 2;
+                const screenPoint = ([x, y]) => [
+                    320 + (x - centerX) * scale,
+                    210 - (y - centerY) * scale
+                ];
+                const screenArm = projectedArm.map(screenPoint);
+                const pointsAttribute = screenArm.map(point => point.join(',')).join(' ');
+                let drawing = '<rect x="0" y="0" width="640" height="420" rx="8" fill="#fafafa"/>';
+                for (let index = 1; index < 10; index++) {
+                    const x = index * 64, y = index * 42;
+                    drawing += `<path d="M ${x} 0 V 420 M 0 ${y} H 640" stroke="#eeeeF2" stroke-width="1"/>`;
+                }
+                drawing += `<polyline points="${pointsAttribute}" fill="none" stroke="#007aff" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>`;
+                screenArm.forEach((point, index) => {
+                    const radius = index === 0 ? 9 : 7;
+                    drawing += `<circle cx="${point[0]}" cy="${point[1]}" r="${radius}" fill="${index === 0 ? '#1c1c1e' : '#ffffff'}" stroke="#007aff" stroke-width="4"/>`;
+                });
+                if (projectedPrediction) {
+                    const screenPrediction = projectedPrediction.map(screenPoint);
+                    const predictedAttribute = screenPrediction.map(point => point.join(',')).join(' ');
+                    drawing += `<polyline points="${predictedAttribute}" fill="none" stroke="#34c759" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="12 6"/>`;
+                    screenPrediction.forEach((point, index) => {
+                        drawing += `<circle cx="${point[0]}" cy="${point[1]}" r="${index === 0 ? 8 : 6}" fill="#ffffff" stroke="#34c759" stroke-width="4"/>`;
+                    });
+                }
+                if (projectedTarget) {
+                    const target = screenPoint(projectedTarget);
+                    const tool = screenArm[screenArm.length - 1];
+                    drawing += `<line x1="${tool[0]}" y1="${tool[1]}" x2="${target[0]}" y2="${target[1]}" stroke="#ff9500" stroke-width="2" stroke-dasharray="7 6"/>`;
+                    drawing += `<circle cx="${target[0]}" cy="${target[1]}" r="10" fill="#ff3b30" stroke="#ffffff" stroke-width="3"/>`;
+                    drawing += `<path d="M ${target[0] - 15} ${target[1]} H ${target[0] + 15} M ${target[0]} ${target[1] - 15} V ${target[1] + 15}" stroke="#ff3b30" stroke-width="2"/>`;
+                }
+                drawing += `<text x="14" y="402" fill="#636366" font-size="13">${view.axes} · mm</text>`;
+                svg.innerHTML = drawing;
+            });
+        }
+
+        async function loadRobotPose() {
+            const status = document.getElementById('pose-status');
+            status.textContent = 'Reading live robot pose…';
+            predictedArmPoints = null;
+            targetPoint = null;
+            document.getElementById('target-status').textContent = 'No target preview.';
+            renderRobotViews();
+            try {
+                const response = await fetch('/robot-state');
+                const result = await response.json();
+                if (!response.ok) {
+                    throw new Error(result.error || 'Unable to read robot pose');
+                }
+                armPoints = result.points;
+                status.textContent = formatLivePoseStatus(
+                    result.xyz,
+                    result.joint_degrees
+                );
+                renderRobotViews();
+                return true;
+            } catch (error) {
+                status.textContent = `Reference pose shown; live pose unavailable: ${error.message}`;
+                return false;
+            }
+        }
+
+        document.getElementById('target-form').addEventListener('submit', async event => {
+            event.preventDefault();
+            const offset = ['dx', 'dy', 'dz'].map(axis => Number(document.getElementById('target-' + axis).value));
+            if (!offset.every(Number.isFinite)) {
+                document.getElementById('target-status').textContent = 'Enter finite offsets for ΔX, ΔY, and ΔZ.';
+                return;
+            }
+            predictedArmPoints = null;
+            targetPoint = null;
+            renderRobotViews();
+            document.getElementById('target-status').textContent = 'Calculating predicted arm pose…';
+            const query = new URLSearchParams({
+                dx: String(offset[0]),
+                dy: String(offset[1]),
+                dz: String(offset[2])
+            });
+            try {
+                const response = await fetch('/cartesian-preview?' + query, { method: 'POST' });
+                const result = await response.json();
+                if (!response.ok) {
+                    throw new Error(result.error || 'Unable to calculate target pose');
+                }
+                armPoints = result.current_points;
+                predictedArmPoints = result.predicted_points;
+                targetPoint = result.target_xyz;
+                document.getElementById('pose-status').textContent =
+                    formatLivePoseStatus(
+                        result.current_xyz,
+                        result.current_joint_degrees
+                    );
+                const targetText = result.target_xyz.map(value => value.toFixed(1)).join(', ');
+                const jointChanges = result.joint_delta_degrees.map(value => value.toFixed(1)).join(', ');
+                document.getElementById('target-status').textContent =
+                    `Predicted target XYZ (${targetText}) mm; joint changes (${jointChanges})°. Preview only: no motors moved.`;
+                renderRobotViews();
+            } catch (error) {
+                predictedArmPoints = null;
+                targetPoint = null;
+                document.getElementById('target-status').textContent =
+                    `Unable to preview target: ${error.message}`;
+                renderRobotViews();
+            }
+        });
+
+        document.getElementById('clear-target').addEventListener('click', () => {
+            predictedArmPoints = null;
+            targetPoint = null;
+            document.getElementById('target-status').textContent = 'No target preview.';
+            renderRobotViews();
+        });
+
+        renderRobotViews();
     </script>
 </body>
 </html>
@@ -328,16 +689,25 @@ HTML_TEMPLATE = """
 def init_pca9685_servo():
     """Initializes the gripper servo on PCA9685 channel 15."""
     global servo_kit
-    servo_kit = ServoKit(channels=16, address=0x40)
-    servo_kit.servo[SERVO_CHANNEL].set_pulse_width_range(1000, 2000)
-    servo_kit.servo[SERVO_CHANNEL].actuation_range = 180
-    servo_kit.servo[SERVO_CHANNEL].angle = current_servo_angle
+    try:
+        servo_kit = ServoKit(channels=16, address=0x40)
+        servo_kit.servo[SERVO_CHANNEL].set_pulse_width_range(1000, 2000)
+        servo_kit.servo[SERVO_CHANNEL].actuation_range = 180
+        servo_kit.servo[SERVO_CHANNEL].angle = current_servo_angle
+    except Exception as error:
+        log_event(
+            "motor",
+            "LOW",
+            f"PCA9685 gripper initialization failed: {error}",
+            severity=logging.ERROR,
+        )
+        raise
 
 
 async def init_motor_async():
     """Initialise le matériel CAN dans la boucle asynchrone"""
     global can_if, motor1, motor2, motor3, motor4, motor5, motor6
-    print("Initializing Linux SocketCAN Interface...")
+    log_event("motor", "LOW", "Initializing Linux SocketCAN interface")
     can_if = CANInterface(
         use_simulator=False,
         interface_type="socketcan",
@@ -345,11 +715,16 @@ async def init_motor_async():
         bitrate=500000
     )
     try:
-        print("Connecting to local socketcan channel 'can0'...")
+        log_event("motor", "MEDIUM", "Connecting to SocketCAN channel can0")
         await can_if.connect()
-        print("✅ Linux can0 linked successfully!")
+        log_event("motor", "LOW", "SocketCAN channel can0 connected")
     except Exception as hardware_error:
-        print(f"❌ CONNECTION FAILED: {hardware_error}")
+        log_event(
+            "motor",
+            "LOW",
+            f"SocketCAN connection failed: {hardware_error}",
+            severity=logging.ERROR,
+        )
         return False
 
     kin = RotaryKinematics(steps_per_revolution=const.ENCODER_PULSES_PER_REVOLUTION)
@@ -357,11 +732,11 @@ async def init_motor_async():
     motor2 = Axis(can_if, motor_can_id=2, name="MKS_Motor_2", kinematics=kin)
     motor3 = Axis(can_if, motor_can_id=3, name="MKS_Motor_3", kinematics=kin)
     motor4 = Axis(can_if, motor_can_id=4, name="MKS_Motor_4", kinematics=kin)
-    motor5 = Axis(can_if, motor_can_id=7, name="MKS_Motor_5", kinematics=kin)
+    motor5 = Axis(can_if, motor_can_id=5, name="MKS_Motor_5", kinematics=kin)
     motor6 = Axis(can_if, motor_can_id=6, name="MKS_Motor_6", kinematics=kin)
 
     try:
-        print("Initializing motor tracking...")
+        log_event("motor", "LOW", "Initializing and enabling six motor axes")
         await motor1.initialize(calibrate=False, home=False)
         await motor1.enable_motor()
         
@@ -380,10 +755,15 @@ async def init_motor_async():
         await motor6.initialize(calibrate=False, home=False)
         await motor6.enable_motor()
         
-        print("✅ All 6 Motors ready!")
+        log_event("motor", "LOW", "All six motor axes initialized")
         return True
     except Exception as e:
-        print(f"❌ Motor initialization failed: {e}")
+        log_event(
+            "motor",
+            "LOW",
+            f"Motor initialization failed: {e}",
+            severity=logging.ERROR,
+        )
         return False
 
 def start_asyncio_loop():
@@ -393,12 +773,22 @@ def start_asyncio_loop():
     asyncio.set_event_loop(motor_loop)
     success = motor_loop.run_until_complete(init_motor_async())
     if not success:
-        print("⚠️ Les moteurs n'ont pas pu être initialisés. Le serveur démarrera quand même.")
+        log_event(
+            "server",
+            "LOW",
+            "Motor initialization failed; the web server will start without motor control",
+            severity=logging.WARNING,
+        )
     motor_loop.run_forever()
 
 @app.route('/')
 def index():
-    return render_template_string(HTML_TEMPLATE, speed_percent=speed_percent, increments=increments)
+    return render_template_string(
+        HTML_TEMPLATE,
+        speed_percent=speed_percent,
+        increments=increments,
+        reference_points=forward_kinematics_points((0.0,) * 6),
+    )
 
 @app.route('/speed', methods=['POST'])
 def set_motor_speed():
@@ -415,6 +805,7 @@ def set_motor_speed():
         return "Speed must be between 10 and 100", 400
 
     speed_percent[motor_key] = value
+    log_event("server", "MEDIUM", f"{motor_key} speed set to {value}%")
     return f"{motor_key} speed set to {value}%", 200
 
 @app.route('/increment', methods=['POST'])
@@ -436,6 +827,7 @@ def set_motor_increment():
         return f"Increment must be between {minimum} and {maximum} in steps of {step}", 400
 
     increments[motor_key] = value
+    log_event("server", "MEDIUM", f"{motor_key} increment set to {value}")
     return f"{motor_key} increment set to {value}", 200
 
 async def read_cartesian_motor_positions():
@@ -447,6 +839,64 @@ async def read_cartesian_motor_positions():
         motor5.get_current_position_user(),
         motor6.get_current_position_user(),
     )
+
+
+@app.route('/robot-state')
+def robot_state():
+    log_event("server", "HIGH", "Reading live robot pose")
+    motors = (motor1, motor2, motor3, motor4, motor5, motor6)
+    if any(motor is None for motor in motors) or motor_loop is None:
+        log_event(
+            "motor",
+            "LOW",
+            "Live pose requested before motor control was initialized",
+            severity=logging.WARNING,
+        )
+        return jsonify(error="Arm motors are not initialized"), 409
+    if (
+        any(sign not in (-1, 1) for sign in MOTOR_DIRECTION_SIGNS)
+        or JOINT_ZERO_OFFSETS_DEGREES is None
+        or len(JOINT_ZERO_OFFSETS_DEGREES) != 6
+    ):
+        log_event(
+            "calculations",
+            "LOW",
+            "Live pose unavailable: joint calibration is incomplete",
+            severity=logging.WARNING,
+        )
+        return jsonify(
+            error="Calibrate MOTOR_DIRECTION_SIGNS and JOINT_ZERO_OFFSETS_DEGREES to display the live pose"
+        ), 409
+
+    with cartesian_lock:
+        try:
+            future_positions = asyncio.run_coroutine_threadsafe(
+                read_cartesian_motor_positions(),
+                motor_loop,
+            )
+            motor_positions = future_positions.result()
+            joint_degrees = joint_angles_from_motor_positions(motor_positions)
+            joint_radians = tuple(math.radians(angle) for angle in joint_degrees)
+            points = forward_kinematics_points(joint_radians)
+            log_event(
+                "calculations",
+                "HIGH",
+                f"Live pose joints={tuple(round(angle, 2) for angle in joint_degrees)} deg, "
+                f"tool_xyz={tuple(round(value, 2) for value in points[-1])} mm",
+            )
+            return jsonify(
+                points=points,
+                xyz=points[-1],
+                joint_degrees=joint_degrees,
+            )
+        except Exception as error:
+            log_event(
+                "motor",
+                "LOW",
+                f"Unable to read live robot pose: {error}",
+                severity=logging.ERROR,
+            )
+            return jsonify(error=f"Unable to read live robot pose: {error}"), 500
 
 
 def joint_angles_from_motor_positions(motor_positions):
@@ -470,7 +920,7 @@ def joint_angles_from_motor_positions(motor_positions):
             motor_positions, MOTOR_DIRECTION_SIGNS, JOINT_GEAR_RATIOS
         )
     ]
-    return (
+    joint_angles = (
         signed_motor_angles[0] + JOINT_ZERO_OFFSETS_DEGREES[0],
         signed_motor_angles[1] + JOINT_ZERO_OFFSETS_DEGREES[1],
         signed_motor_angles[2] + JOINT_ZERO_OFFSETS_DEGREES[2],
@@ -480,6 +930,13 @@ def joint_angles_from_motor_positions(motor_positions):
         (signed_motor_angles[4] - signed_motor_angles[5]) / 2.0
         + JOINT_ZERO_OFFSETS_DEGREES[5],
     )
+    log_event(
+        "motor",
+        "HIGH",
+        f"Motor positions={tuple(round(value, 2) for value in motor_positions)}; "
+        f"joint angles={tuple(round(value, 2) for value in joint_angles)} deg",
+    )
+    return joint_angles
 
 
 def motor_positions_for_joint_angles(joint_angles):
@@ -491,21 +948,47 @@ def motor_positions_for_joint_angles(joint_angles):
         or any(sign not in (-1, 1) for sign in MOTOR_DIRECTION_SIGNS)
     ):
         raise ValueError("Cartesian motor calibration is incomplete")
-    return (
-        (joint_angles[0] - JOINT_ZERO_OFFSETS_DEGREES[0])
-        * MOTOR_DIRECTION_SIGNS[0]
-        * JOINT_GEAR_RATIOS[0],
-        (joint_angles[1] - JOINT_ZERO_OFFSETS_DEGREES[1])
-        * MOTOR_DIRECTION_SIGNS[1]
-        * JOINT_GEAR_RATIOS[1],
-        (joint_angles[2] - JOINT_ZERO_OFFSETS_DEGREES[2])
-        * MOTOR_DIRECTION_SIGNS[2]
-        * JOINT_GEAR_RATIOS[2],
+    relative_angles = tuple(
+        angle - zero_offset
+        for angle, zero_offset in zip(joint_angles, JOINT_ZERO_OFFSETS_DEGREES)
     )
+    motor_positions = (
+        relative_angles[0] * MOTOR_DIRECTION_SIGNS[0] * JOINT_GEAR_RATIOS[0],
+        relative_angles[1] * MOTOR_DIRECTION_SIGNS[1] * JOINT_GEAR_RATIOS[1],
+        relative_angles[2] * MOTOR_DIRECTION_SIGNS[2] * JOINT_GEAR_RATIOS[2],
+        relative_angles[3] * MOTOR_DIRECTION_SIGNS[3] * JOINT_GEAR_RATIOS[3],
+        (relative_angles[4] + relative_angles[5])
+        * MOTOR_DIRECTION_SIGNS[4]
+        * JOINT_GEAR_RATIOS[4],
+        (relative_angles[4] - relative_angles[5])
+        * MOTOR_DIRECTION_SIGNS[5]
+        * JOINT_GEAR_RATIOS[5],
+    )
+    log_event(
+        "calculations",
+        "HIGH",
+        f"Target joint angles={tuple(round(value, 2) for value in joint_angles)} deg; "
+        f"target motor positions={tuple(round(value, 2) for value in motor_positions)}",
+    )
+    return motor_positions
+
+
+def calculate_cartesian_target(current_joint_radians, target_xyz):
+    target_joint_radians = inverse_kinematics_xyz(
+        target_xyz,
+        current_joint_radians,
+        max_joint_change_degrees=MAX_CARTESIAN_JOINT_CHANGE_DEGREES,
+    )
+    target_joint_degrees = tuple(
+        math.degrees(angle) for angle in target_joint_radians
+    )
+    target_motor_positions = motor_positions_for_joint_angles(target_joint_degrees)
+    predicted_points = forward_kinematics_points(target_joint_radians)
+    return target_joint_radians, target_motor_positions, predicted_points
 
 
 async def move_cartesian_joints(target_motor_positions):
-    motors = (motor1, motor2, motor3)
+    motors = (motor1, motor2, motor3, motor4, motor5, motor6)
     moves = (
         motor.move_to_position_abs_user(
             target_position,
@@ -522,6 +1005,106 @@ async def move_cartesian_joints(target_motor_positions):
         )
     )
     await asyncio.gather(*moves)
+
+
+@app.route('/cartesian-preview', methods=['POST'])
+def cartesian_preview():
+    try:
+        offset = tuple(
+            float(request.args.get(axis, ""))
+            for axis in ("dx", "dy", "dz")
+        )
+    except ValueError:
+        return jsonify(error="XYZ offsets must be numeric"), 400
+    if not all(math.isfinite(value) for value in offset):
+        return jsonify(error="XYZ offsets must be finite"), 400
+
+    motors = (motor1, motor2, motor3, motor4, motor5, motor6)
+    if any(motor is None for motor in motors) or motor_loop is None:
+        log_event(
+            "motor",
+            "LOW",
+            "Cartesian preview rejected: motor control is not initialized",
+            severity=logging.WARNING,
+        )
+        return jsonify(error="Arm motors are not initialized"), 409
+    if (
+        any(sign not in (-1, 1) for sign in MOTOR_DIRECTION_SIGNS)
+        or JOINT_ZERO_OFFSETS_DEGREES is None
+        or len(JOINT_ZERO_OFFSETS_DEGREES) != 6
+    ):
+        log_event(
+            "calculations",
+            "LOW",
+            "Cartesian preview rejected: joint calibration is incomplete",
+            severity=logging.WARNING,
+        )
+        return jsonify(
+            error="Calibrate MOTOR_DIRECTION_SIGNS and JOINT_ZERO_OFFSETS_DEGREES before previewing"
+        ), 409
+
+    log_event(
+        "calculations",
+        "MEDIUM",
+        f"Cartesian preview requested for offset {offset} mm",
+    )
+    with cartesian_lock:
+        try:
+            future_positions = asyncio.run_coroutine_threadsafe(
+                read_cartesian_motor_positions(),
+                motor_loop,
+            )
+            motor_positions = future_positions.result()
+            joint_degrees = joint_angles_from_motor_positions(motor_positions)
+            current_joint_radians = tuple(
+                math.radians(angle) for angle in joint_degrees
+            )
+            current_xyz = forward_kinematics(current_joint_radians)
+            target_xyz = tuple(
+                current_xyz[axis] + offset[axis] for axis in range(3)
+            )
+            target_joint_radians, _, predicted_points = calculate_cartesian_target(
+                current_joint_radians,
+                target_xyz,
+            )
+            target_joint_degrees = tuple(
+                math.degrees(angle) for angle in target_joint_radians
+            )
+            joint_delta_degrees = tuple(
+                target - current
+                for target, current in zip(target_joint_degrees, joint_degrees)
+            )
+            log_event(
+                "calculations",
+                "HIGH",
+                f"Preview current XYZ={tuple(round(value, 2) for value in current_xyz)} mm; "
+                f"target XYZ={tuple(round(value, 2) for value in target_xyz)} mm; "
+                f"joint changes={tuple(round(value, 2) for value in joint_delta_degrees)} deg",
+            )
+            return jsonify(
+                current_points=forward_kinematics_points(current_joint_radians),
+                predicted_points=predicted_points,
+                current_xyz=current_xyz,
+                current_joint_degrees=joint_degrees,
+                target_xyz=target_xyz,
+                joint_delta_degrees=joint_delta_degrees,
+            )
+        except ValueError as error:
+            log_event(
+                "calculations",
+                "LOW",
+                f"Cartesian preview rejected: {error}",
+                severity=logging.WARNING,
+            )
+            return jsonify(error=str(error)), 422
+        except Exception as error:
+            log_event(
+                "motor",
+                "LOW",
+                f"Cartesian preview failed: {error}",
+                severity=logging.ERROR,
+            )
+            return jsonify(error=f"Unable to calculate preview: {error}"), 500
 
 
 @app.route('/cartesian-jog', methods=['POST'])
@@ -543,15 +1126,38 @@ def cartesian_jog():
         or JOINT_ZERO_OFFSETS_DEGREES is None
         or len(JOINT_ZERO_OFFSETS_DEGREES) != 6
     ):
+        log_event(
+            "calculations",
+            "LOW",
+            "Cartesian jog rejected: joint calibration is incomplete",
+            severity=logging.WARNING,
+        )
         return (
             "Calibrate MOTOR_DIRECTION_SIGNS and JOINT_ZERO_OFFSETS_DEGREES before Cartesian motion",
             409,
         )
     if any(motor is None for motor in (motor1, motor2, motor3, motor4, motor5, motor6)):
+        log_event(
+            "motor",
+            "LOW",
+            "Cartesian jog rejected: one or more motor axes are not initialized",
+            severity=logging.ERROR,
+        )
         return "Arm motors are not initialized", 500
     if motor_loop is None:
+        log_event(
+            "server",
+            "LOW",
+            "Cartesian jog rejected: motor control loop is not initialized",
+            severity=logging.ERROR,
+        )
         return "Motor control loop is not initialized", 500
 
+    log_event(
+        "calculations",
+        "MEDIUM",
+        f"Cartesian jog requested: {axis.upper()} {direction * CARTESIAN_STEP_MM:g} mm",
+    )
     with cartesian_lock:
         try:
             future_positions = asyncio.run_coroutine_threadsafe(
@@ -566,25 +1172,42 @@ def cartesian_jog():
             current_xyz = forward_kinematics(current_joint_radians)
             target_xyz = list(current_xyz)
             target_xyz[axis_indices[axis]] += direction * CARTESIAN_STEP_MM
-            target_joint_radians = inverse_kinematics_xyz(
-                target_xyz,
+            log_event(
+                "calculations",
+                "HIGH",
+                f"Current tool XYZ={tuple(round(value, 2) for value in current_xyz)} mm; "
+                f"target XYZ={tuple(round(value, 2) for value in target_xyz)} mm",
+            )
+            _, target_motor_positions, _ = calculate_cartesian_target(
                 current_joint_radians,
-            )
-            target_joint_degrees = tuple(
-                math.degrees(angle) for angle in target_joint_radians
-            )
-            target_motor_positions = motor_positions_for_joint_angles(
-                target_joint_degrees
+                target_xyz,
             )
             future_move = asyncio.run_coroutine_threadsafe(
                 move_cartesian_joints(target_motor_positions),
                 motor_loop,
             )
             future_move.result()
+            log_event(
+                "motor",
+                "MEDIUM",
+                f"Cartesian move completed: {axis.upper()} {direction * CARTESIAN_STEP_MM:g} mm",
+            )
             return f"Moved tool {axis.upper()} by {direction * CARTESIAN_STEP_MM:g} mm", 200
         except ValueError as error:
+            log_event(
+                "calculations",
+                "LOW",
+                f"Cartesian target rejected: {error}",
+                severity=logging.WARNING,
+            )
             return str(error), 422
         except Exception as error:
+            log_event(
+                "motor",
+                "LOW",
+                f"Cartesian move failed on {axis.upper()}: {error}",
+                severity=logging.ERROR,
+            )
             return f"Error moving tool along {axis.upper()}: {error}", 500
 
 async def move_joint_axes(motor5_delta, motor6_delta, speed):
@@ -607,16 +1230,38 @@ async def move_joint_axes(motor5_delta, motor6_delta, speed):
 
 def run_joint_move(angle_name, motor5_delta, motor6_delta, speed):
     if motor5 is None or motor6 is None or motor_loop is None:
+        log_event(
+            "motor",
+            "LOW",
+            f"Cannot move {angle_name}: motors 5/6 are not initialized",
+            severity=logging.ERROR,
+        )
         return "Motors 5 and 6 not initialized", 500
-    print(f"Action: Moving {angle_name}")
+    log_event(
+        "motor",
+        "MEDIUM",
+        f"Moving {angle_name} at {speed}% speed",
+    )
+    log_event(
+        "motor",
+        "HIGH",
+        f"{angle_name} motor deltas=({motor5_delta}, {motor6_delta})",
+    )
     try:
         future = asyncio.run_coroutine_threadsafe(
             move_joint_axes(motor5_delta, motor6_delta, speed),
             motor_loop,
         )
         future.result()
+        log_event("motor", "MEDIUM", f"Completed {angle_name}")
         return f"Moved {angle_name}", 200
     except Exception as e:
+        log_event(
+            "motor",
+            "LOW",
+            f"Failed to move {angle_name}: {e}",
+            severity=logging.ERROR,
+        )
         return f"Error: {e}", 500
 
 def move_servo_by(degrees):
@@ -635,126 +1280,174 @@ def move_servo_by(degrees):
             for _ in range(distance):
                 current_servo_angle += direction
                 servo_kit.servo[SERVO_CHANNEL].angle = current_servo_angle
-                print(current_servo_angle)
+                log_event(
+                    "motor",
+                    "HIGH",
+                    f"Gripper servo angle: {current_servo_angle} degrees",
+                )
                 time.sleep(interval)
+        except Exception as error:
+            log_event(
+                "motor",
+                "LOW",
+                f"Gripper servo move failed: {error}",
+                severity=logging.ERROR,
+            )
+            raise
         finally:
-            print('end')
+            log_event(
+                "motor",
+                "MEDIUM",
+                f"Gripper servo move finished at {current_servo_angle} degrees",
+            )
 
 # --- MOTOR 1 ROUTES ---
 @app.route('/forward')
 def forward():
     if motor1 is None or motor_loop is None: return "Motor not initialized", 500
-    print("Action: Moving Motor 1 Forward")
+    log_event("motor", "MEDIUM", "Moving motor 1 forward")
     try:
         future_pos = asyncio.run_coroutine_threadsafe(motor1.get_current_position_user(), motor_loop)
         pos_mot1 = future_pos.result()
+        log_event("motor", "HIGH", f"Motor 1 current position: {pos_mot1}")
         future_move = asyncio.run_coroutine_threadsafe(
             motor1.move_to_position_abs_user(pos_mot1 + increments["motor1"], speed_user=100000.0 * speed_percent["motor1"] / 100.0, wait=True), motor_loop
         )
         future_move.result()
+        log_event("motor", "MEDIUM", "Motor 1 forward move completed")
         return "Forward", 200
-    except Exception as e: return f"Error: {e}", 500
+    except Exception as e:
+        log_event("motor", "LOW", f"Motor 1 forward move failed: {e}", severity=logging.ERROR)
+        return f"Error: {e}", 500
 
 @app.route('/backward')
 def backward():
     if motor1 is None or motor_loop is None: return "Motor not initialized", 500
-    print("Action: Moving Motor 1 Backward")
+    log_event("motor", "MEDIUM", "Moving motor 1 backward")
     try:
         future_pos = asyncio.run_coroutine_threadsafe(motor1.get_current_position_user(), motor_loop)
         pos_mot1 = future_pos.result()
+        log_event("motor", "HIGH", f"Motor 1 current position: {pos_mot1}")
         future_move = asyncio.run_coroutine_threadsafe(
             motor1.move_to_position_abs_user(pos_mot1 - increments["motor1"], speed_user=100000.0 * speed_percent["motor1"] / 100.0, wait=True), motor_loop
         )
         future_move.result()
+        log_event("motor", "MEDIUM", "Motor 1 backward move completed")
         return "Backward", 200
-    except Exception as e: return f"Error: {e}", 500
+    except Exception as e:
+        log_event("motor", "LOW", f"Motor 1 backward move failed: {e}", severity=logging.ERROR)
+        return f"Error: {e}", 500
 
 # --- MOTOR 2 ROUTES ---
 @app.route('/upward')
 def upward():
     if motor2 is None or motor_loop is None: return "Motor not initialized", 500
-    print("Action: Moving Motor 2 Upward")
+    log_event("motor", "MEDIUM", "Moving motor 2 upward")
     try:
         future_pos = asyncio.run_coroutine_threadsafe(motor2.get_current_position_user(), motor_loop)
         pos_mot2 = future_pos.result()
+        log_event("motor", "HIGH", f"Motor 2 current position: {pos_mot2}")
         future_move = asyncio.run_coroutine_threadsafe(
             motor2.move_to_position_abs_user(pos_mot2 - increments["motor2"], speed_user=100000.0 * speed_percent["motor2"] / 100.0, wait=True), motor_loop
         )
         future_move.result()
+        log_event("motor", "MEDIUM", "Motor 2 upward move completed")
         return "upward", 200
-    except Exception as e: return f"Error: {e}", 500
+    except Exception as e:
+        log_event("motor", "LOW", f"Motor 2 upward move failed: {e}", severity=logging.ERROR)
+        return f"Error: {e}", 500
 
 @app.route('/downward')
 def downward():
     if motor2 is None or motor_loop is None: return "Motor not initialized", 500
-    print("Action: Moving Motor 2 Downward")
+    log_event("motor", "MEDIUM", "Moving motor 2 downward")
     try:
         future_pos = asyncio.run_coroutine_threadsafe(motor2.get_current_position_user(), motor_loop)
         pos_mot2 = future_pos.result()
+        log_event("motor", "HIGH", f"Motor 2 current position: {pos_mot2}")
         future_move = asyncio.run_coroutine_threadsafe(
             motor2.move_to_position_abs_user(pos_mot2 + increments["motor2"], speed_user=100000.0 * speed_percent["motor2"] / 100.0, wait=True), motor_loop
         )
         future_move.result()
+        log_event("motor", "MEDIUM", "Motor 2 downward move completed")
         return "downward", 200
-    except Exception as e: return f"Error: {e}", 500
+    except Exception as e:
+        log_event("motor", "LOW", f"Motor 2 downward move failed: {e}", severity=logging.ERROR)
+        return f"Error: {e}", 500
 
 # --- MOTOR 3 ROUTES ---
 @app.route('/upward2')
 def upward2():
     if motor3 is None or motor_loop is None: return "Motor not initialized", 500
-    print("Action: Moving Motor 3 Upward")
+    log_event("motor", "MEDIUM", "Moving motor 3 upward")
     try:
         future_pos = asyncio.run_coroutine_threadsafe(motor3.get_current_position_user(), motor_loop)
         pos_mot3 = future_pos.result()
+        log_event("motor", "HIGH", f"Motor 3 current position: {pos_mot3}")
         future_move = asyncio.run_coroutine_threadsafe(
             motor3.move_to_position_abs_user(pos_mot3 - increments["motor3"], speed_user=100000.0 * speed_percent["motor3"] / 100.0, wait=True), motor_loop
         )
         future_move.result()
+        log_event("motor", "MEDIUM", "Motor 3 upward move completed")
         return "upward2", 200
-    except Exception as e: return f"Error: {e}", 500
+    except Exception as e:
+        log_event("motor", "LOW", f"Motor 3 upward move failed: {e}", severity=logging.ERROR)
+        return f"Error: {e}", 500
 
 @app.route('/downward2')
 def downward2():
     if motor3 is None or motor_loop is None: return "Motor not initialized", 500
-    print("Action: Moving Motor 3 Downward")
+    log_event("motor", "MEDIUM", "Moving motor 3 downward")
     try:
         future_pos = asyncio.run_coroutine_threadsafe(motor3.get_current_position_user(), motor_loop)
         pos_mot3 = future_pos.result()
+        log_event("motor", "HIGH", f"Motor 3 current position: {pos_mot3}")
         future_move = asyncio.run_coroutine_threadsafe(
             motor3.move_to_position_abs_user(pos_mot3 + increments["motor3"], speed_user=100000.0 * speed_percent["motor3"] / 100.0, wait=True), motor_loop
         )
         future_move.result()
+        log_event("motor", "MEDIUM", "Motor 3 downward move completed")
         return "downward2", 200
-    except Exception as e: return f"Error: {e}", 500
+    except Exception as e:
+        log_event("motor", "LOW", f"Motor 3 downward move failed: {e}", severity=logging.ERROR)
+        return f"Error: {e}", 500
 
 # --- MOTOR 4 ROUTES ---
 @app.route('/rot_clockwise')
 def rot_clockwise():
     if motor4 is None or motor_loop is None: return "Motor not initialized", 500
-    print("Action: Rotating Motor 4 Clockwise")
+    log_event("motor", "MEDIUM", "Rotating motor 4 clockwise")
     try:
         future_pos = asyncio.run_coroutine_threadsafe(motor4.get_current_position_user(), motor_loop)
         pos_mot4 = future_pos.result()
+        log_event("motor", "HIGH", f"Motor 4 current position: {pos_mot4}")
         future_move = asyncio.run_coroutine_threadsafe(
             motor4.move_to_position_abs_user(pos_mot4 + increments["motor4"], speed_user=100000.0 * speed_percent["motor4"] / 100.0, wait=True), motor_loop
         )
         future_move.result()
+        log_event("motor", "MEDIUM", "Motor 4 clockwise move completed")
         return "rot_clockwise", 200
-    except Exception as e: return f"Error: {e}", 500
+    except Exception as e:
+        log_event("motor", "LOW", f"Motor 4 clockwise move failed: {e}", severity=logging.ERROR)
+        return f"Error: {e}", 500
 
 @app.route('/rot_counter_clockwise')
 def rot_counter_clockwise():
     if motor4 is None or motor_loop is None: return "Motor not initialized", 500
-    print("Action: Rotating Motor 4 Counter-Clockwise")
+    log_event("motor", "MEDIUM", "Rotating motor 4 counter-clockwise")
     try:
         future_pos = asyncio.run_coroutine_threadsafe(motor4.get_current_position_user(), motor_loop)
         pos_mot4 = future_pos.result()
+        log_event("motor", "HIGH", f"Motor 4 current position: {pos_mot4}")
         future_move = asyncio.run_coroutine_threadsafe(
             motor4.move_to_position_abs_user(pos_mot4 - increments["motor4"], speed_user=100000.0 * speed_percent["motor4"] / 100.0, wait=True), motor_loop
         )
         future_move.result()
+        log_event("motor", "MEDIUM", "Motor 4 counter-clockwise move completed")
         return "rot_counter_clockwise", 200
-    except Exception as e: return f"Error: {e}", 500
+    except Exception as e:
+        log_event("motor", "LOW", f"Motor 4 counter-clockwise move failed: {e}", severity=logging.ERROR)
+        return f"Error: {e}", 500
 
 # --- ANGLE 5 ROUTES (MOTORS 5 AND 6 IN THE SAME DIRECTION) ---
 @app.route('/rot_clockwise2')
@@ -782,25 +1475,32 @@ def angle6_counter_clockwise():
 
 @app.route('/open')
 def open_servo():
-    print("Action: Opening PCA9685 Servo")
+    log_event("motor", "MEDIUM", "Opening gripper")
     move_servo_by(increments["motor7"])
     return f"Opened to {current_servo_angle}", 200
 
 @app.route('/close')
 def close_servo():
-    print("Action: Closing PCA9685 Servo")
+    log_event("motor", "MEDIUM", "Closing gripper")
     move_servo_by(-increments["motor7"])
     return f"Closed to {current_servo_angle}", 200
 
 @app.route('/stop')
 def stop():
-    print("Action: Stopping All Motors")
+    log_event(
+        "server",
+        "LOW",
+        "Emergency-stop route received (this route currently does not issue motor stop commands)",
+        severity=logging.WARNING,
+    )
     return "Stopped", 200
 
 if __name__ == '__main__':
     # Initialize PCA9685 servo configuration
+    log_event("motor", "LOW", "Initializing PCA9685 gripper servo")
     init_pca9685_servo()
     t = threading.Thread(target=start_asyncio_loop, daemon=True)
     t.start()
     time.sleep(1)
+    log_event("server", "LOW", "Starting Flask web server on 0.0.0.0:5000")
     app.run(host='0.0.0.0', port=5000, debug=True, use_reloader=False)
