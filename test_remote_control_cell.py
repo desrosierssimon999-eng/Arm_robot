@@ -391,6 +391,21 @@ class ZeroPoseCalibrationTests(unittest.TestCase):
 
 
 class CalculationDetailsMarkupTests(unittest.TestCase):
+    def test_control_panel_orders_tool_controls_motors_then_visualizer(self):
+        response = remote_control_cell.app.test_client().get("/")
+
+        self.assertEqual(response.status_code, 200)
+        page = response.get_data(as_text=True)
+        calibration_index = page.index("Capture DH zero")
+        tool_controls_index = page.index("Tool controls (X, Y, Z)")
+        motor_controls_index = page.index("Single motor controls")
+        visualizer_index = page.index("DH Robot Model &amp; Target Point")
+        self.assertLess(calibration_index, motor_controls_index)
+        self.assertLess(tool_controls_index, motor_controls_index)
+        self.assertLess(motor_controls_index, visualizer_index)
+        self.assertIn("grid-template-columns: repeat(3, minmax(0, 1fr))", page)
+        self.assertIn('aria-label="Claw controls"', page)
+
     def test_cartesian_jog_has_independent_one_to_two_hundred_mm_sliders(self):
         with patch.dict(
             remote_control_cell.cartesian_increments_mm,

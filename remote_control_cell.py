@@ -167,17 +167,65 @@ HTML_TEMPLATE = """
             flex-direction: column;
             gap: 16px;
         }
-        .control-columns {
+        .tool-and-calibration-controls {
             display: grid;
-            grid-template-columns: minmax(0, 1.5fr) minmax(280px, 1fr);
+            grid-template-columns: minmax(220px, 0.8fr) minmax(0, 2.2fr);
             align-items: start;
-            gap: 16px;
+            gap: 12px;
         }
-        .control-column {
+        .calibration-card {
             display: flex;
             flex-direction: column;
-            gap: 16px;
+            gap: 10px;
+        }
+        .calibration-card h2,
+        .cartesian-panel h2,
+        .manual-controls h2 {
+            font-size: 17px;
+        }
+        .calibration-card .visual-button { width: 100%; }
+        .cartesian-panel { min-width: 0; }
+        .tool-jog-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 10px;
+            margin-top: 12px;
+        }
+        .manual-controls { min-width: 0; }
+        .manual-controls > h2 { margin-bottom: 10px; }
+        .manual-control-layout {
+            display: grid;
+            grid-template-columns: minmax(0, 3fr) minmax(200px, 1fr);
+            align-items: start;
+            gap: 12px;
+        }
+        .joint-controls-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 10px;
             min-width: 0;
+        }
+        .compact-control-card { padding: 10px; }
+        .compact-control-card .motor-title {
+            font-size: 12px;
+            line-height: 1.3;
+            margin-bottom: 8px;
+        }
+        .compact-control-card .btn-group { gap: 6px; }
+        .compact-control-card .btn {
+            border-radius: 8px;
+            font-size: 12px;
+            line-height: 1.2;
+            padding: 9px 5px;
+        }
+        .compact-control-card .speed-control,
+        .compact-control-card .increment-control {
+            font-size: 12px;
+            margin-top: 8px;
+        }
+        .compact-control-card .speed-slider,
+        .compact-control-card .increment-slider {
+            margin-top: 4px;
         }
         .control-hint {
             margin-top: 10px;
@@ -348,11 +396,17 @@ HTML_TEMPLATE = """
             color: #1c1c1e;
         }
         @media (max-width: 700px) {
-            .control-columns { grid-template-columns: 1fr; }
+            .tool-and-calibration-controls,
+            .manual-control-layout { grid-template-columns: 1fr; }
+            .joint-controls-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            .tool-jog-grid { grid-template-columns: 1fr; }
             .visual-grid { grid-template-columns: 1fr; }
             .visual-heading, .visual-actions { align-items: flex-start; flex-direction: column; }
             .target-form { grid-template-columns: repeat(3, minmax(0, 1fr)); }
             .target-form button { grid-column: span 3; }
+        }
+        @media (max-width: 420px) {
+            .joint-controls-grid { grid-template-columns: 1fr; }
         }
 
         /* Motor Control Card Layout */
@@ -416,14 +470,149 @@ HTML_TEMPLATE = """
 <body>
     <div class="container">
         <h1>Remote Control</h1>
+        <div class="tool-and-calibration-controls">
+            <section class="visual-card calibration-card" aria-label="DH zero calibration">
+                <h2>DH Zero Calibration</h2>
+                <button class="visual-button secondary" type="button" onclick="calibrateZeroPose()">Capture DH zero</button>
+                <p class="pose-status" id="pose-status" role="status">Reference model, not measured: all six joint angles are 0°. Align the arm to DH zero, then capture encoder offsets; this does not move the motors. Capture again after each app restart.</p>
+            </section>
+            <section class="visual-card cartesian-panel" aria-label="Cartesian tool controls">
+                <h2>Tool controls (X, Y, Z)</h2>
+                <p class="control-hint">Choose an independent 1–200 mm increment for each axis. A jog can be rejected if it is unreachable or any joint would move more than 30°. Capture the DH zero before moving.</p>
+                <div class="tool-jog-grid">
+                    <div class="motor-card compact-control-card">
+                        <div class="motor-title">Tool X</div>
+                        <div class="btn-group">
+                            <button class="btn" onclick="jogCartesian('x', 1)">X + (<span id="cartesian-step-plus-x">{{ cartesian_increments_mm['x'] }}</span> mm)</button>
+                            <button class="btn" onclick="jogCartesian('x', -1)">X − (<span id="cartesian-step-minus-x">{{ cartesian_increments_mm['x'] }}</span> mm)</button>
+                        </div>
+                        <label class="increment-control" for="cartesian-step-x"><span>Increment</span><output id="cartesian-step-value-x">{{ cartesian_increments_mm['x'] }} mm</output></label>
+                        <input class="increment-slider" id="cartesian-step-x" type="range" min="{{ cartesian_step_min_mm }}" max="{{ cartesian_step_max_mm }}" step="1" value="{{ cartesian_increments_mm['x'] }}" aria-label="Tool X increment per press in millimeters" oninput="updateCartesianStepLabel('x', this.value)" onchange="setCartesianIncrement('x', this.value)">
+                    </div>
+                    <div class="motor-card compact-control-card">
+                        <div class="motor-title">Tool Y</div>
+                        <div class="btn-group">
+                            <button class="btn" onclick="jogCartesian('y', 1)">Y + (<span id="cartesian-step-plus-y">{{ cartesian_increments_mm['y'] }}</span> mm)</button>
+                            <button class="btn" onclick="jogCartesian('y', -1)">Y − (<span id="cartesian-step-minus-y">{{ cartesian_increments_mm['y'] }}</span> mm)</button>
+                        </div>
+                        <label class="increment-control" for="cartesian-step-y"><span>Increment</span><output id="cartesian-step-value-y">{{ cartesian_increments_mm['y'] }} mm</output></label>
+                        <input class="increment-slider" id="cartesian-step-y" type="range" min="{{ cartesian_step_min_mm }}" max="{{ cartesian_step_max_mm }}" step="1" value="{{ cartesian_increments_mm['y'] }}" aria-label="Tool Y increment per press in millimeters" oninput="updateCartesianStepLabel('y', this.value)" onchange="setCartesianIncrement('y', this.value)">
+                    </div>
+                    <div class="motor-card compact-control-card">
+                        <div class="motor-title">Tool Z</div>
+                        <div class="btn-group">
+                            <button class="btn" onclick="jogCartesian('z', 1)">Z + (<span id="cartesian-step-plus-z">{{ cartesian_increments_mm['z'] }}</span> mm)</button>
+                            <button class="btn" onclick="jogCartesian('z', -1)">Z − (<span id="cartesian-step-minus-z">{{ cartesian_increments_mm['z'] }}</span> mm)</button>
+                        </div>
+                        <label class="increment-control" for="cartesian-step-z"><span>Increment</span><output id="cartesian-step-value-z">{{ cartesian_increments_mm['z'] }} mm</output></label>
+                        <input class="increment-slider" id="cartesian-step-z" type="range" min="{{ cartesian_step_min_mm }}" max="{{ cartesian_step_max_mm }}" step="1" value="{{ cartesian_increments_mm['z'] }}" aria-label="Tool Z increment per press in millimeters" oninput="updateCartesianStepLabel('z', this.value)" onchange="setCartesianIncrement('z', this.value)">
+                    </div>
+                </div>
+            </section>
+        </div>
+        <section class="manual-controls" aria-label="Single motor controls">
+            <h2>Single motor controls</h2>
+            <div class="manual-control-layout">
+                <section class="joint-controls-grid" aria-label="Joint motor controls">
+        <!-- Motor 1 -->
+        <div class="motor-card compact-control-card">
+            <div class="motor-title">Motor 1 (Horizontal)</div>
+            <div class="btn-group">
+                <button class="btn" onclick="fetch('/forward')">FORWARD ⬆️</button>
+                <button class="btn" onclick="fetch('/backward')">BACKWARD ⬇️</button>
+            </div>
+            <label class="speed-control" for="speed-1"><span>Speed</span><output id="speed-value-1">{{ speed_percent['motor1'] }}%</output></label>
+            <input class="speed-slider" id="speed-1" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor1'] }}" aria-label="Motor 1 speed" oninput="updateSpeedLabel(1, this.value)" onchange="setSpeed(1, this.value)">
+            <label class="increment-control" for="increment-1"><span>Increment</span><output id="increment-value-1">{{ increments['motor1'] }} units</output></label>
+            <input class="increment-slider" id="increment-1" type="range" min="10" max="200" step="10" value="{{ increments['motor1'] }}" aria-label="Motor 1 increment per press" oninput="updateIncrementLabel(1, this.value)" onchange="setIncrement(1, this.value)">
+        </div>
+        
+        <!-- Motor 2 -->
+        <div class="motor-card compact-control-card">
+            <div class="motor-title">Motor 2 (Vertical)</div>
+            <div class="btn-group">
+                <button class="btn" onclick="fetch('/upward')">UPWARD ⬆️</button>
+                <button class="btn" onclick="fetch('/downward')">DOWNWARD ⬇️</button>
+            </div>
+            <label class="speed-control" for="speed-2"><span>Speed</span><output id="speed-value-2">{{ speed_percent['motor2'] }}%</output></label>
+            <input class="speed-slider" id="speed-2" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor2'] }}" aria-label="Motor 2 speed" oninput="updateSpeedLabel(2, this.value)" onchange="setSpeed(2, this.value)">
+            <label class="increment-control" for="increment-2"><span>Increment</span><output id="increment-value-2">{{ increments['motor2'] }} units</output></label>
+            <input class="increment-slider" id="increment-2" type="range" min="10" max="500" step="10" value="{{ increments['motor2'] }}" aria-label="Motor 2 increment per press" oninput="updateIncrementLabel(2, this.value)" onchange="setIncrement(2, this.value)">
+        </div>
+
+        <!-- Motor 3 -->
+        <div class="motor-card compact-control-card">
+            <div class="motor-title">Motor 3 (Auxiliary)</div>
+            <div class="btn-group">
+                <button class="btn" onclick="fetch('/upward2')">UPWARD 2 ⬆️</button>
+                <button class="btn" onclick="fetch('/downward2')">DOWNWARD 2 ⬇️</button>
+            </div>
+            <label class="speed-control" for="speed-3"><span>Speed</span><output id="speed-value-3">{{ speed_percent['motor3'] }}%</output></label>
+            <input class="speed-slider" id="speed-3" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor3'] }}" aria-label="Motor 3 speed" oninput="updateSpeedLabel(3, this.value)" onchange="setSpeed(3, this.value)">
+            <label class="increment-control" for="increment-3"><span>Increment</span><output id="increment-value-3">{{ increments['motor3'] }} units</output></label>
+            <input class="increment-slider" id="increment-3" type="range" min="10" max="400" step="10" value="{{ increments['motor3'] }}" aria-label="Motor 3 increment per press" oninput="updateIncrementLabel(3, this.value)" onchange="setIncrement(3, this.value)">
+        </div>
+        
+        <!-- Motor 4 -->
+        <div class="motor-card compact-control-card">
+            <div class="motor-title">Motor 4 (Rotation 1)</div>
+            <div class="btn-group">
+                <button class="btn" onclick="fetch('/rot_clockwise')">CW 🔄</button>
+                <button class="btn" onclick="fetch('/rot_counter_clockwise')">CCW 🔄</button>
+            </div>
+            <label class="speed-control" for="speed-4"><span>Speed</span><output id="speed-value-4">{{ speed_percent['motor4'] }}%</output></label>
+            <input class="speed-slider" id="speed-4" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor4'] }}" aria-label="Motor 4 speed" oninput="updateSpeedLabel(4, this.value)" onchange="setSpeed(4, this.value)">
+            <label class="increment-control" for="increment-4"><span>Increment</span><output id="increment-value-4">{{ increments['motor4'] }} units</output></label>
+            <input class="increment-slider" id="increment-4" type="range" min="10" max="200" step="10" value="{{ increments['motor4'] }}" aria-label="Motor 4 increment per press" oninput="updateIncrementLabel(4, this.value)" onchange="setIncrement(4, this.value)">
+        </div>
+
+        <!-- Angle 5 -->
+        <div class="motor-card compact-control-card">
+            <div class="motor-title">Angle 5 (Motors 5 + 6, opposite directions)</div>
+            <div class="btn-group">
+                <button class="btn" onclick="fetch('/rot_clockwise2')">CW 🔄</button>
+                <button class="btn" onclick="fetch('/rot_counter_clockwise2')">CCW 🔄</button>
+            </div>
+            <label class="speed-control" for="speed-5"><span>Speed</span><output id="speed-value-5">{{ speed_percent['motor5'] }}%</output></label>
+            <input class="speed-slider" id="speed-5" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor5'] }}" aria-label="Angle 5 speed" oninput="updateSpeedLabel(5, this.value)" onchange="setSpeed(5, this.value)">
+            <label class="increment-control" for="increment-5"><span>Increment</span><output id="increment-value-5">{{ increments['motor5'] }} units</output></label>
+            <input class="increment-slider" id="increment-5" type="range" min="10" max="250" step="10" value="{{ increments['motor5'] }}" aria-label="Angle 5 increment per press" oninput="updateIncrementLabel(5, this.value)" onchange="setIncrement(5, this.value)">
+        </div>
+        
+        <!-- Angle 6 -->
+        <div class="motor-card compact-control-card">
+            <div class="motor-title">Angle 6 (Motors 5 + 6, same direction)</div>
+            <div class="btn-group">
+                <button class="btn" onclick="fetch('/rot_clockwise3')">CW 🔄</button>
+                <button class="btn" onclick="fetch('/rot_counter_clockwise3')">CCW 🔄</button>
+            </div>
+            <label class="speed-control" for="speed-6"><span>Speed</span><output id="speed-value-6">{{ speed_percent['motor6'] }}%</output></label>
+            <input class="speed-slider" id="speed-6" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor6'] }}" aria-label="Angle 6 speed" oninput="updateSpeedLabel(6, this.value)" onchange="setSpeed(6, this.value)">
+            <label class="increment-control" for="increment-6"><span>Increment</span><output id="increment-value-6">{{ increments['motor6'] }} units</output></label>
+            <input class="increment-slider" id="increment-6" type="range" min="10" max="250" step="10" value="{{ increments['motor6'] }}" aria-label="Angle 6 increment per press" oninput="updateIncrementLabel(6, this.value)" onchange="setIncrement(6, this.value)">
+        </div>
+
+                </section>
+                <section class="claw-column" aria-label="Claw controls">
+                    <div class="motor-card compact-control-card">
+                        <div class="motor-title">Claw (PCA9685 Servo)</div>
+                        <div class="btn-group">
+                            <button class="btn" onclick="fetch('/open')">OPEN 🟢</button>
+                            <button class="btn" onclick="fetch('/close')">CLOSE 🔴</button>
+                        </div>
+                        <label class="speed-control" for="speed-7"><span>Speed</span><output id="speed-value-7">{{ speed_percent['motor7'] }}%</output></label>
+                        <input class="speed-slider" id="speed-7" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor7'] }}" aria-label="Claw speed" oninput="updateSpeedLabel(7, this.value)" onchange="setSpeed(7, this.value)">
+                        <label class="increment-control" for="increment-7"><span>Increment</span><output id="increment-value-7">{{ increments['motor7'] }}°</output></label>
+                        <input class="increment-slider" id="increment-7" type="range" min="5" max="50" step="5" value="{{ increments['motor7'] }}" aria-label="Claw increment per press" oninput="updateIncrementLabel(7, this.value)" onchange="setIncrement(7, this.value)">
+                    </div>
+                </section>
+            </div>
+        </section>
+
         <section class="visual-card" aria-label="Robot visualizer">
             <div class="visual-heading">
-                <div>
-                    <h2>DH Robot Model &amp; Target Point</h2>
-                    <p class="pose-status" id="pose-status" role="status">Reference model, not measured: all six joint angles are 0°. Align the arm to DH zero, then capture encoder offsets; this does not move the motors. Capture again after each app restart.</p>
-                </div>
+                <h2>DH Robot Model &amp; Target Point</h2>
                 <div class="visual-heading-actions">
-                    <button class="visual-button secondary" type="button" onclick="calibrateZeroPose()">Capture DH zero</button>
                     <button class="visual-button secondary" type="button" onclick="loadRobotPose()">Refresh live pose</button>
                 </div>
             </div>
@@ -483,134 +672,6 @@ HTML_TEMPLATE = """
                 <button class="visual-button secondary" id="clear-target" type="button">Clear target</button>
             </div>
         </section>
-        <div class="control-columns">
-        <section class="control-column" aria-label="Existing motor controls">
-        <!-- Motor 1 -->
-        <div class="motor-card">
-            <div class="motor-title">Motor 1 (Horizontal)</div>
-            <div class="btn-group">
-                <button class="btn" onclick="fetch('/forward')">FORWARD ⬆️</button>
-                <button class="btn" onclick="fetch('/backward')">BACKWARD ⬇️</button>
-            </div>
-            <label class="speed-control" for="speed-1"><span>Speed</span><output id="speed-value-1">{{ speed_percent['motor1'] }}%</output></label>
-            <input class="speed-slider" id="speed-1" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor1'] }}" aria-label="Motor 1 speed" oninput="updateSpeedLabel(1, this.value)" onchange="setSpeed(1, this.value)">
-            <label class="increment-control" for="increment-1"><span>Increment</span><output id="increment-value-1">{{ increments['motor1'] }} units</output></label>
-            <input class="increment-slider" id="increment-1" type="range" min="10" max="200" step="10" value="{{ increments['motor1'] }}" aria-label="Motor 1 increment per press" oninput="updateIncrementLabel(1, this.value)" onchange="setIncrement(1, this.value)">
-        </div>
-        
-        <!-- Motor 2 -->
-        <div class="motor-card">
-            <div class="motor-title">Motor 2 (Vertical)</div>
-            <div class="btn-group">
-                <button class="btn" onclick="fetch('/upward')">UPWARD ⬆️</button>
-                <button class="btn" onclick="fetch('/downward')">DOWNWARD ⬇️</button>
-            </div>
-            <label class="speed-control" for="speed-2"><span>Speed</span><output id="speed-value-2">{{ speed_percent['motor2'] }}%</output></label>
-            <input class="speed-slider" id="speed-2" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor2'] }}" aria-label="Motor 2 speed" oninput="updateSpeedLabel(2, this.value)" onchange="setSpeed(2, this.value)">
-            <label class="increment-control" for="increment-2"><span>Increment</span><output id="increment-value-2">{{ increments['motor2'] }} units</output></label>
-            <input class="increment-slider" id="increment-2" type="range" min="10" max="500" step="10" value="{{ increments['motor2'] }}" aria-label="Motor 2 increment per press" oninput="updateIncrementLabel(2, this.value)" onchange="setIncrement(2, this.value)">
-        </div>
-
-        <!-- Motor 3 -->
-        <div class="motor-card">
-            <div class="motor-title">Motor 3 (Auxiliary)</div>
-            <div class="btn-group">
-                <button class="btn" onclick="fetch('/upward2')">UPWARD 2 ⬆️</button>
-                <button class="btn" onclick="fetch('/downward2')">DOWNWARD 2 ⬇️</button>
-            </div>
-            <label class="speed-control" for="speed-3"><span>Speed</span><output id="speed-value-3">{{ speed_percent['motor3'] }}%</output></label>
-            <input class="speed-slider" id="speed-3" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor3'] }}" aria-label="Motor 3 speed" oninput="updateSpeedLabel(3, this.value)" onchange="setSpeed(3, this.value)">
-            <label class="increment-control" for="increment-3"><span>Increment</span><output id="increment-value-3">{{ increments['motor3'] }} units</output></label>
-            <input class="increment-slider" id="increment-3" type="range" min="10" max="400" step="10" value="{{ increments['motor3'] }}" aria-label="Motor 3 increment per press" oninput="updateIncrementLabel(3, this.value)" onchange="setIncrement(3, this.value)">
-        </div>
-        
-        <!-- Motor 4 -->
-        <div class="motor-card">
-            <div class="motor-title">Motor 4 (Rotation 1)</div>
-            <div class="btn-group">
-                <button class="btn" onclick="fetch('/rot_clockwise')">CW 🔄</button>
-                <button class="btn" onclick="fetch('/rot_counter_clockwise')">CCW 🔄</button>
-            </div>
-            <label class="speed-control" for="speed-4"><span>Speed</span><output id="speed-value-4">{{ speed_percent['motor4'] }}%</output></label>
-            <input class="speed-slider" id="speed-4" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor4'] }}" aria-label="Motor 4 speed" oninput="updateSpeedLabel(4, this.value)" onchange="setSpeed(4, this.value)">
-            <label class="increment-control" for="increment-4"><span>Increment</span><output id="increment-value-4">{{ increments['motor4'] }} units</output></label>
-            <input class="increment-slider" id="increment-4" type="range" min="10" max="200" step="10" value="{{ increments['motor4'] }}" aria-label="Motor 4 increment per press" oninput="updateIncrementLabel(4, this.value)" onchange="setIncrement(4, this.value)">
-        </div>
-
-        <!-- Angle 5 -->
-        <div class="motor-card">
-            <div class="motor-title">Angle 5 (Motors 5 + 6, opposite directions)</div>
-            <div class="btn-group">
-                <button class="btn" onclick="fetch('/rot_clockwise2')">CW 🔄</button>
-                <button class="btn" onclick="fetch('/rot_counter_clockwise2')">CCW 🔄</button>
-            </div>
-            <label class="speed-control" for="speed-5"><span>Speed</span><output id="speed-value-5">{{ speed_percent['motor5'] }}%</output></label>
-            <input class="speed-slider" id="speed-5" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor5'] }}" aria-label="Angle 5 speed" oninput="updateSpeedLabel(5, this.value)" onchange="setSpeed(5, this.value)">
-            <label class="increment-control" for="increment-5"><span>Increment</span><output id="increment-value-5">{{ increments['motor5'] }} units</output></label>
-            <input class="increment-slider" id="increment-5" type="range" min="10" max="250" step="10" value="{{ increments['motor5'] }}" aria-label="Angle 5 increment per press" oninput="updateIncrementLabel(5, this.value)" onchange="setIncrement(5, this.value)">
-        </div>
-        
-        <!-- Angle 6 -->
-        <div class="motor-card">
-            <div class="motor-title">Angle 6 (Motors 5 + 6, same direction)</div>
-            <div class="btn-group">
-                <button class="btn" onclick="fetch('/rot_clockwise3')">CW 🔄</button>
-                <button class="btn" onclick="fetch('/rot_counter_clockwise3')">CCW 🔄</button>
-            </div>
-            <label class="speed-control" for="speed-6"><span>Speed</span><output id="speed-value-6">{{ speed_percent['motor6'] }}%</output></label>
-            <input class="speed-slider" id="speed-6" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor6'] }}" aria-label="Angle 6 speed" oninput="updateSpeedLabel(6, this.value)" onchange="setSpeed(6, this.value)">
-            <label class="increment-control" for="increment-6"><span>Increment</span><output id="increment-value-6">{{ increments['motor6'] }} units</output></label>
-            <input class="increment-slider" id="increment-6" type="range" min="10" max="250" step="10" value="{{ increments['motor6'] }}" aria-label="Angle 6 increment per press" oninput="updateIncrementLabel(6, this.value)" onchange="setIncrement(6, this.value)">
-        </div>
-
-        <!-- Motor 7 -->
-        <div class="motor-card">
-            <div class="motor-title">Claw (PCA9685 Servo)</div>
-            <div class="btn-group">
-                <button class="btn" onclick="fetch('/open')">OPEN 🟢</button>
-                <button class="btn" onclick="fetch('/close')">CLOSE 🔴</button>
-            </div>
-            <label class="speed-control" for="speed-7"><span>Speed</span><output id="speed-value-7">{{ speed_percent['motor7'] }}%</output></label>
-            <input class="speed-slider" id="speed-7" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor7'] }}" aria-label="Claw speed" oninput="updateSpeedLabel(7, this.value)" onchange="setSpeed(7, this.value)">
-            <label class="increment-control" for="increment-7"><span>Increment</span><output id="increment-value-7">{{ increments['motor7'] }}°</output></label>
-            <input class="increment-slider" id="increment-7" type="range" min="5" max="50" step="5" value="{{ increments['motor7'] }}" aria-label="Claw increment per press" oninput="updateIncrementLabel(7, this.value)" onchange="setIncrement(7, this.value)">
-        </div>
-
-        </section>
-         <section class="control-column" aria-label="Cartesian X, Y, and Z jog controls">
-            <div class="motor-card">
-                <div class="motor-title">Cartesian Tool Jog (X, Y, Z)</div>
-                <p class="control-hint">Choose an independent 1–200 mm increment for each axis. The wrist may rotate to share the movement. A jog is rejected if it is unreachable or any joint would move more than 30°. Capture the DH zero and verify motor direction signs before moving.</p>
-            </div>
-            <div class="motor-card">
-                <div class="motor-title">Tool X</div>
-                <div class="btn-group">
-                    <button class="btn" onclick="jogCartesian('x', 1)">X + (<span id="cartesian-step-plus-x">{{ cartesian_increments_mm['x'] }}</span> mm)</button>
-                    <button class="btn" onclick="jogCartesian('x', -1)">X − (<span id="cartesian-step-minus-x">{{ cartesian_increments_mm['x'] }}</span> mm)</button>
-                </div>
-                <label class="increment-control" for="cartesian-step-x"><span>Increment</span><output id="cartesian-step-value-x">{{ cartesian_increments_mm['x'] }} mm</output></label>
-                <input class="increment-slider" id="cartesian-step-x" type="range" min="{{ cartesian_step_min_mm }}" max="{{ cartesian_step_max_mm }}" step="1" value="{{ cartesian_increments_mm['x'] }}" aria-label="Tool X increment per press in millimeters" oninput="updateCartesianStepLabel('x', this.value)" onchange="setCartesianIncrement('x', this.value)">
-            </div>
-            <div class="motor-card">
-                <div class="motor-title">Tool Y</div>
-                <div class="btn-group">
-                    <button class="btn" onclick="jogCartesian('y', 1)">Y + (<span id="cartesian-step-plus-y">{{ cartesian_increments_mm['y'] }}</span> mm)</button>
-                    <button class="btn" onclick="jogCartesian('y', -1)">Y − (<span id="cartesian-step-minus-y">{{ cartesian_increments_mm['y'] }}</span> mm)</button>
-                </div>
-                <label class="increment-control" for="cartesian-step-y"><span>Increment</span><output id="cartesian-step-value-y">{{ cartesian_increments_mm['y'] }} mm</output></label>
-                <input class="increment-slider" id="cartesian-step-y" type="range" min="{{ cartesian_step_min_mm }}" max="{{ cartesian_step_max_mm }}" step="1" value="{{ cartesian_increments_mm['y'] }}" aria-label="Tool Y increment per press in millimeters" oninput="updateCartesianStepLabel('y', this.value)" onchange="setCartesianIncrement('y', this.value)">
-            </div>
-            <div class="motor-card">
-                <div class="motor-title">Tool Z</div>
-                <div class="btn-group">
-                    <button class="btn" onclick="jogCartesian('z', 1)">Z + (<span id="cartesian-step-plus-z">{{ cartesian_increments_mm['z'] }}</span> mm)</button>
-                    <button class="btn" onclick="jogCartesian('z', -1)">Z − (<span id="cartesian-step-minus-z">{{ cartesian_increments_mm['z'] }}</span> mm)</button>
-                </div>
-                <label class="increment-control" for="cartesian-step-z"><span>Increment</span><output id="cartesian-step-value-z">{{ cartesian_increments_mm['z'] }} mm</output></label>
-                <input class="increment-slider" id="cartesian-step-z" type="range" min="{{ cartesian_step_min_mm }}" max="{{ cartesian_step_max_mm }}" step="1" value="{{ cartesian_increments_mm['z'] }}" aria-label="Tool Z increment per press in millimeters" oninput="updateCartesianStepLabel('z', this.value)" onchange="setCartesianIncrement('z', this.value)">
-            </div>
-        </section>
-        </div>
 
         <!-- Emergency Stop -->
         <button class="btn btn-stop" onclick="fetch('/stop')">EMERGENCY STOP 🛑</button>
