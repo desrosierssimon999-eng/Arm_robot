@@ -1,0 +1,123 @@
+"""Validated, hardware-independent configuration for the robot application."""
+
+from dataclasses import dataclass
+import math
+import os
+from pathlib import Path
+
+from .kinematics import DH_PARAMETERS
+
+
+@dataclass(frozen=True)
+class RobotConfig:
+    dh_parameters: tuple = DH_PARAMETERS
+    joint_gear_ratios: tuple[float, ...] = (13.5, 150.0, 150.0, 48.0, 67.82, 67.82)
+    motor_direction_signs: tuple[int, ...] = (1, 1, 1, 1, 1, 1)
+    max_joint_change_degrees: float = 60.0
+    cartesian_joint_speed_degrees_per_second: float = 2.0
+    motor_increment_defaults: tuple[int, ...] = (
+        200,
+        500,
+        400,
+        200,
+        250,
+        250,
+        50,
+    )
+    motor_speed_defaults: tuple[int, ...] = (100, 100, 100, 100, 100, 100, 100)
+    cartesian_increment_default_mm: int = 10
+    cartesian_increment_min_mm: int = 1
+    cartesian_increment_max_mm: int = 200
+    can_channel: str = "can0"
+    can_bitrate: int = 500_000
+    servo_channel: int = 15
+    calibration_path: Path = Path("data/calibration.json")
+    mode: str = "simulation"
+    web_host: str = "127.0.0.1"
+    web_port: int = 5000
+
+    def __post_init__(self):
+        if len(self.joint_gear_ratios) != 6 or any(
+            isinstance(ratio, bool) or not math.isfinite(ratio) or ratio <= 0
+            for ratio in self.joint_gear_ratios
+        ):
+            raise ValueError("Exactly six positive, finite gear ratios are required")
+        if len(self.motor_direction_signs) != 6 or any(
+            type(sign) is not int or sign not in (-1, 1)
+            for sign in self.motor_direction_signs
+        ):
+            raise ValueError("Exactly six motor direction signs of -1 or 1 are required")
+        if len(self.motor_increment_defaults) != 7 or any(
+            type(value) is not int for value in self.motor_increment_defaults
+        ):
+            raise ValueError("Exactly seven whole-number motor increments are required")
+        if len(self.motor_speed_defaults) != 7 or any(
+            not 10 <= speed <= 100 for speed in self.motor_speed_defaults
+        ):
+            raise ValueError("Exactly seven motor speeds from 10 to 100 are required")
+        if not math.isfinite(self.max_joint_change_degrees) or self.max_joint_change_degrees <= 0:
+            raise ValueError("The maximum joint change must be positive and finite")
+        if not math.isfinite(self.cartesian_joint_speed_degrees_per_second) or self.cartesian_joint_speed_degrees_per_second <= 0:
+            raise ValueError("The Cartesian joint speed must be positive and finite")
+        if not (
+            1 <= self.cartesian_increment_min_mm
+            <= self.cartesian_increment_default_mm
+            <= self.cartesian_increment_max_mm
+        ):
+            raise ValueError("Cartesian increment limits and default are inconsistent")
+        if self.mode not in ("simulation", "hardware"):
+            raise ValueError("ROBOT_MODE must be 'simulation' or 'hardware'")
+        if self.mode == "hardware" and self.web_host not in (
+            "127.0.0.1",
+            "localhost",
+        ):
+            raise ValueError(
+                "Hardware mode must bind to loopback; use a local TLS reverse proxy "
+                "for remote access"
+            )
+        if not 1 <= self.web_port <= 65535:
+            raise ValueError("WEB_PORT must be between 1 and 65535")
+        if self.can_bitrate <= 0:
+            raise ValueError("CAN_BITRATE must be positive")
+        if not 0 <= self.servo_channel <= 15:
+            raise ValueError("SERVO_CHANNEL must be between 0 and 15")
+        if not self.can_channel:
+            raise ValueError("CAN_CHANNEL must not be empty")
+
+    def validate_hardware_deployment(self):
+        if self.mode != "hardware":
+            raise ValueError("Hardware deployment requires ROBOT_MODE=hardware")
+        if not (
+            os.getenv("ROBOT_AUTH_USER") and os.getenv("ROBOT_AUTH_PASSWORD")
+        ):
+            raise RuntimeError(
+                "Hardware mode requires ROBOT_AUTH_USER and ROBOT_AUTH_PASSWORD"
+            )
+
+    @classmethod
+    def from_env(cls):
+        """Read deployment-only settings; simulation is the safe default."""
+        mode = os.getenv("ROBOT_MODE", "simulation").lower()
+        try:
+            port = int(os.getenv("WEB_PORT", "5000"))
+            bitrate = int(os.getenv("CAN_BITRATE", "500000"))
+            servo_channel = int(os.getenv("SERVO_CHANNEL", "15"))
+        except ValueError as error:
+            raise ValueError("WEB_PORT, CAN_BITRATE, and SERVO_CHANNEL must be integers") from error
+
+        return cls(
+            mode=mode,
+            web_host=os.getenv("WEB_HOST", "127.0.0.1"),
+            web_port=port,
+            can_channel=os.getenv("CAN_CHANNEL", "can0"),
+            can_bitrate=bitrate,
+            servo_channel=servo_channel,
+            calibration_path=Path(
+                os.getenv(
+                    "ROBOT_CALIBRATION_PATH",
+                    "data/calibration.json"
+                    if mode == "hardware"
+                    else "data/simulation-calibration.json",
+                )
+            ),
+        )

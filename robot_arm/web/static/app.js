@@ -1,0 +1,621 @@
+async function postRequest(url, body = {}) {
+    const token = document.querySelector('meta[name="csrf-token"]').content;
+    return fetch(url, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'X-CSRF-Token': token
+        },
+        body: JSON.stringify(body)
+    });
+}
+
+async function postAction(url, body = {}) {
+    try {
+        const response = await postRequest(url, body);
+        if (!response.ok) {
+            const result = await response.json();
+            if (url === '/stop' || url.endsWith('/safety/stop')) {
+                const status = document.getElementById('software-stop-status');
+                if (status) {
+                    status.textContent =
+                        'Software stop is latched; inspect actuators and power before proceeding.';
+                }
+            }
+            throw new Error(result.error || 'Command failed');
+        }
+        const status = document.getElementById('software-stop-status');
+        if (status && (url === '/stop' || url.endsWith('/safety/stop'))) {
+            status.textContent = 'Software stop is latched.';
+        } else if (status && url.endsWith('/safety/reset')) {
+            status.textContent = 'Software stop is clear.';
+        }
+    } catch (error) {
+        alert('Robot command failed: ' + error.message);
+    }
+}
+
+function updateSpeedLabel(motorId, value) {
+            document.getElementById('speed-value-' + motorId).value = value + '%';
+        }
+        function setSpeed(motorId, value) {
+            postRequest('/speed?motor=' + motorId + '&value=' + value)
+                .then(response => {
+                    if (!response.ok) {
+                        return response.json().then(result => { throw new Error(result.error); });
+                    }
+                })
+                .catch(error => alert('Unable to update speed: ' + error.message));
+        }
+        function updateIncrementLabel(motorId, value) {
+            const unit = motorId === 7 ? '°' : ' units';
+            document.getElementById('increment-value-' + motorId).value = value + unit;
+        }
+        function setIncrement(motorId, value) {
+            postRequest('/increment?motor=' + motorId + '&value=' + value)
+                .then(response => {
+                    if (!response.ok) {
+                        return response.json().then(result => { throw new Error(result.error); });
+                    }
+                })
+                .catch(error => alert('Unable to update increment: ' + error.message));
+        }
+        function jogCartesian(axis, direction) {
+            const step = document.getElementById('cartesian-step-' + axis).value;
+            const query = new URLSearchParams({
+                axis,
+                direction: String(direction),
+                step_mm: step
+            });
+            postRequest('/cartesian-jog?' + query)
+                .then(async response => {
+                    if (!response.ok) {
+                        const result = await response.json();
+                        throw new Error(result.error);
+                    }
+                })
+                .catch(error => alert('Unable to jog Cartesian axis: ' + error.message));
+        }
+        function updateCartesianStepLabel(axis, value) {
+            document.getElementById('cartesian-step-value-' + axis).value =
+                value + ' mm';
+            document.getElementById('cartesian-step-plus-' + axis).textContent = value;
+            document.getElementById('cartesian-step-minus-' + axis).textContent = value;
+        }
+        function setCartesianIncrement(axis, value) {
+            const query = new URLSearchParams({ axis, value });
+            postRequest('/cartesian-increment?' + query)
+                .then(async response => {
+                    if (!response.ok) {
+                        const result = await response.json();
+                        throw new Error(result.error);
+                    }
+                })
+                .catch(error => alert('Unable to update Cartesian increment: ' + error.message));
+        }
+
+        const robotPageConfig = JSON.parse(document.getElementById("robot-config").textContent);
+        let armPoints = robotPageConfig.referencePoints;
+        let predictedArmPoints = null;
+        let targetPoint = null;
+        const dhParameters = robotPageConfig.dhParameters;
+        let currentJointDegrees = Array(6).fill(0);
+        let predictedJointDegrees = null;
+        const defaultCamera = {
+            azimuth: Math.PI / 4,
+            elevation: Math.atan(1 / Math.sqrt(2))
+        };
+        const camera = { ...defaultCamera };
+
+        function projectIsometric([x, y, z]) {
+            const cosAzimuth = Math.cos(camera.azimuth);
+            const sinAzimuth = Math.sin(camera.azimuth);
+            const rotatedX = cosAzimuth * x - sinAzimuth * y;
+            const rotatedY = sinAzimuth * x + cosAzimuth * y;
+            return [
+                rotatedX,
+                Math.cos(camera.elevation) * z
+                    - Math.sin(camera.elevation) * rotatedY
+            ];
+        }
+
+        function projectAxisDirection(axis, vector) {
+            const [x, y] = projectIsometric(vector);
+            return { axis, x, y };
+        }
+
+        const robotViews = [
+            {
+                id: 'view-top',
+                project: ([x, y]) => [x, y],
+                axes: 'X / Y',
+                directions: [{ axis: 'X', x: 1, y: 0 }, { axis: 'Y', x: 0, y: 1 }]
+            },
+            {
+                id: 'view-front',
+                project: ([x, , z]) => [x, z],
+                axes: 'X / Z',
+                directions: [{ axis: 'X', x: 1, y: 0 }, { axis: 'Z', x: 0, y: 1 }]
+            },
+            {
+                id: 'view-side',
+                project: ([, y, z]) => [y, z],
+                axes: 'Y / Z',
+                directions: [{ axis: 'Y', x: 1, y: 0 }, { axis: 'Z', x: 0, y: 1 }]
+            },
+            {
+                id: 'view-3d',
+                project: projectIsometric,
+                axes: 'isometric',
+                directions: () => [
+                    projectAxisDirection('X', [1, 0, 0]),
+                    projectAxisDirection('Y', [0, 1, 0]),
+                    projectAxisDirection('Z', [0, 0, 1])
+                ]
+            }
+        ];
+        function formatLivePoseStatus(xyz, jointDegrees) {
+            const joints = jointDegrees
+                .map((angle, index) => `J${index + 1} ${angle.toFixed(1)}°`)
+                .join(' · ');
+            return `Live pose · tool X ${xyz[0].toFixed(1)}, Y ${xyz[1].toFixed(1)}, Z ${xyz[2].toFixed(1)} mm
+Joint angles · ${joints}`;
+        }
+
+        function renderSegmentDetails() {
+            document.getElementById('segment-details-body').innerHTML =
+                dhParameters.map(([alpha, a, thetaOffset, d], index) => {
+                    const predicted = predictedJointDegrees
+                        ? predictedJointDegrees[index].toFixed(1)
+                        : '—';
+                    return `<tr>
+                        <th scope="row">L${index + 1} / J${index + 1}</th>
+                        <td>${a}</td>
+                        <td>${d}</td>
+                        <td>${alpha.toFixed(1)}</td>
+                        <td>${thetaOffset.toFixed(1)}</td>
+                        <td>${currentJointDegrees[index].toFixed(1)}</td>
+                        <td>${predicted}</td>
+                    </tr>`;
+                }).join('');
+        }
+
+        function renderCalculationDetails(result, offset) {
+            const content = document.getElementById('calculation-details-content');
+            if (!result) {
+                content.innerHTML =
+                    '<p>Preview a target to see the formulas populated with the current pose and requested values.</p>';
+                return;
+            }
+
+            const format = value => value.toFixed(2);
+            const vector = values => `(${values.map(format).join(', ')})`;
+            const jointChanges = result.joint_delta_degrees;
+            const motorChanges = result.motor_rotation_changes;
+            const motorLines = [
+                ...jointChanges.slice(0, 4).map((delta, index) =>
+                    `M${index + 1}: ΔM${index + 1} = s${index + 1} × G${index + 1} × Δq${index + 1} = (${result.motor_direction_signs[index]}) × (${format(result.joint_gear_ratios[index])}) × (${format(delta)}°) = ${format(motorChanges[index])}°`
+                ),
+                `M5: ΔM5 = s5 × G5 × (Δq5 + Δq6) = (${result.motor_direction_signs[4]}) × (${format(result.joint_gear_ratios[4])}) × (${format(jointChanges[4])}° + ${format(jointChanges[5])}°) = ${format(motorChanges[4])}°`,
+                `M6: ΔM6 = s6 × G6 × (Δq6 − Δq5) = (${result.motor_direction_signs[5]}) × (${format(result.joint_gear_ratios[5])}) × (${format(jointChanges[5])}° − ${format(jointChanges[4])}°) = ${format(motorChanges[5])}°`
+            ].join('\n');
+            const dhMatrices = dhParameters.map(
+                ([alphaDegrees, a, thetaOffset, d], index) => {
+                    const thetaDegrees =
+                        result.predicted_joint_degrees[index] + thetaOffset;
+                    const alpha = alphaDegrees * Math.PI / 180;
+                    const theta = thetaDegrees * Math.PI / 180;
+                    const ca = Math.cos(alpha), sa = Math.sin(alpha);
+                    const ct = Math.cos(theta), st = Math.sin(theta);
+                    const matrix = [
+                        [ct, -st, 0, a],
+                        [st * ca, ct * ca, -sa, -d * sa],
+                        [st * sa, ct * sa, ca, d * ca],
+                        [0, 0, 0, 1]
+                    ];
+                    const matrixText = matrix
+                        .map(row => `[ ${row.map(format).join(', ')} ]`)
+                        .join('\n');
+                    return `<section>
+                        <h4>Link ${index + 1} / J${index + 1}: substituted DH transform</h4>
+                        <p>α = ${format(alphaDegrees)}°, a = ${format(a)} mm, d = ${format(d)} mm; θ = q + θ offset = ${format(result.predicted_joint_degrees[index])}° + ${format(thetaOffset)}° = ${format(thetaDegrees)}°.</p>
+                        <pre>T${index + 1} =
+${matrixText}</pre>
+                    </section>`;
+                }
+            ).join('');
+
+            content.innerHTML = `
+                <section>
+                    <h4>1. Cartesian target</h4>
+                    <p>Formula: p<sub>target</sub> = p<sub>current</sub> + (ΔX, ΔY, ΔZ).</p>
+                    <pre>${vector(result.target_xyz)} mm = ${vector(result.current_xyz)} mm + ${vector(offset)} mm</pre>
+                </section>
+                <section>
+                    <h4>2. Inverse kinematics and joint changes</h4>
+                    <p>Formula: q<sub>preview</sub> = IK<sub>XYZ</sub>(p<sub>target</sub>, q<sub>current</sub>); Δq = q<sub>preview</sub> − q<sub>current</sub>. The solver uses damped least squares: Δq<sub>k</sub> = J<sup>T</sup>(JJ<sup>T</sup> + λ<sup>2</sup>I)<sup>−1</sup>(p<sub>target</sub> − FK(q<sub>k</sub>)), iterated to 0.25 mm tolerance (λ = 0.05) with an 8° maximum step. Tool orientation is not constrained.</p>
+                    <pre>q current (J1–J6) = ${vector(result.current_joint_degrees)}°
+IK_XYZ(${vector(result.target_xyz)} mm, q current) = q preview ${vector(result.predicted_joint_degrees)}°
+Δq = q preview − q current = ${vector(jointChanges)}°</pre>
+                </section>
+                <section>
+                    <h4>3. Modified DH transforms for the preview pose</h4>
+                    <p>Craig modified-DH order for each incoming table row: T<sub>i−1,i</sub> = R<sub>x</sub>(α<sub>i</sub>) T<sub>x</sub>(a<sub>i</sub>) R<sub>z</sub>(q<sub>i</sub> + θ offset<sub>i</sub>) T<sub>z</sub>(d<sub>i</sub>). Thus θ<sub>i</sub> = q<sub>i</sub> + θ offset<sub>i</sub>, and T<sub>0→6</sub> = T<sub>0,1</sub> × … × T<sub>5,6</sub>; the tool position is the translation column of T<sub>0→6</sub>.</p>
+                    <pre>T(α,a,d,θ) =
+[ cosθ       −sinθ       0       a       ]
+[ cosα·sinθ   cosα·cosθ  −sinα  −d·sinα ]
+[ sinα·sinθ   sinα·cosθ   cosα   d·cosα ]
+[ 0            0           0      1       ]</pre>
+                    ${dhMatrices}
+                    <p>Resulting tool XYZ = ${vector(result.target_xyz)} mm.</p>
+                </section>
+                <section>
+                    <h4>4. Motor shaft rotations</h4>
+                    <p>For M1–M4: ΔM<sub>i</sub> = s<sub>i</sub>G<sub>i</sub>Δq<sub>i</sub>. For the differential wrist: ΔM5 = s5G5(Δq5 + Δq6); ΔM6 = s6G6(Δq6 − Δq5). Zero offsets cancel in the deltas. Results are motor-shaft degrees, not encoder ticks.</p>
+                    <pre>${motorLines}</pre>
+                </section>
+            `;
+        }
+
+        function renderAxisDirections(view) {
+            const originX = 570, originY = 96, arrowLength = 34;
+            const axisColors = { X: '#ff3b30', Y: '#34a853', Z: '#007aff' };
+            let drawing = '<g aria-label="Positive base-frame axis directions"><rect x="520" y="42" width="112" height="108" rx="8" fill="#ffffff" fill-opacity="0.94" stroke="#e5e5ea"/>';
+            const directions = typeof view.directions === 'function'
+                ? view.directions()
+                : view.directions;
+            directions.forEach(({ axis, x, y }) => {
+                const screenX = x, screenY = -y;
+                const magnitude = Math.hypot(screenX, screenY);
+                const unitX = screenX / magnitude, unitY = screenY / magnitude;
+                const endX = originX + unitX * arrowLength;
+                const endY = originY + unitY * arrowLength;
+                const baseX = endX - unitX * 7, baseY = endY - unitY * 7;
+                const perpendicularX = -unitY * 4, perpendicularY = unitX * 4;
+                const labelAnchor = unitX < -0.25 ? 'end' : unitX > 0.25 ? 'start' : 'middle';
+                drawing += `<line x1="${originX}" y1="${originY}" x2="${endX}" y2="${endY}" stroke="${axisColors[axis]}" stroke-width="3"/>`;
+                drawing += `<polygon points="${endX},${endY} ${baseX + perpendicularX},${baseY + perpendicularY} ${baseX - perpendicularX},${baseY - perpendicularY}" fill="${axisColors[axis]}"/>`;
+                drawing += `<text x="${endX + unitX * 9}" y="${endY + unitY * 9}" fill="${axisColors[axis]}" font-size="13" font-weight="700" text-anchor="${labelAnchor}" dominant-baseline="middle">+${axis}</text>`;
+            });
+            drawing += `<circle cx="${originX}" cy="${originY}" r="3" fill="#1c1c1e"/></g>`;
+            return drawing;
+        }
+
+        function renderRobotViews() {
+            robotViews.forEach(view => {
+                const svg = document.getElementById(view.id);
+                const projectedArm = armPoints.map(view.project);
+                const projectedPrediction = predictedArmPoints
+                    ? predictedArmPoints.map(view.project)
+                    : null;
+                const projectedTarget = targetPoint ? view.project(targetPoint) : null;
+                const allPoints = [
+                    ...projectedArm,
+                    ...(projectedPrediction || []),
+                    ...(projectedTarget ? [projectedTarget] : [])
+                ];
+                const xs = allPoints.map(point => point[0]);
+                const ys = allPoints.map(point => point[1]);
+                const minX = Math.min(...xs), maxX = Math.max(...xs);
+                const minY = Math.min(...ys), maxY = Math.max(...ys);
+                const spanX = Math.max(maxX - minX, 1);
+                const spanY = Math.max(maxY - minY, 1);
+                const padding = 48;
+                const scale = Math.min((640 - padding * 2) / spanX, (420 - padding * 2) / spanY);
+                const centerX = (minX + maxX) / 2;
+                const centerY = (minY + maxY) / 2;
+                const screenPoint = ([x, y]) => [
+                    320 + (x - centerX) * scale,
+                    210 - (y - centerY) * scale
+                ];
+                const screenArm = projectedArm.map(screenPoint);
+                const pointsAttribute = screenArm.map(point => point.join(',')).join(' ');
+                let drawing = '<rect x="0" y="0" width="640" height="420" rx="8" fill="#fafafa"/>';
+                for (let index = 1; index < 10; index++) {
+                    const x = index * 64, y = index * 42;
+                    drawing += `<path d="M ${x} 0 V 420 M 0 ${y} H 640" stroke="#eeeeF2" stroke-width="1"/>`;
+                }
+                drawing += `<polyline points="${pointsAttribute}" fill="none" stroke="#007aff" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>`;
+                screenArm.forEach((point, index) => {
+                    const radius = index === 0 ? 9 : 7;
+                    drawing += `<circle cx="${point[0]}" cy="${point[1]}" r="${radius}" fill="${index === 0 ? '#1c1c1e' : '#ffffff'}" stroke="#007aff" stroke-width="4"/>`;
+                });
+                if (projectedPrediction) {
+                    const screenPrediction = projectedPrediction.map(screenPoint);
+                    const predictedAttribute = screenPrediction.map(point => point.join(',')).join(' ');
+                    drawing += `<polyline points="${predictedAttribute}" fill="none" stroke="#34c759" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="12 6"/>`;
+                    screenPrediction.forEach((point, index) => {
+                        drawing += `<circle cx="${point[0]}" cy="${point[1]}" r="${index === 0 ? 8 : 6}" fill="#ffffff" stroke="#34c759" stroke-width="4"/>`;
+                    });
+                }
+                const jointLabelOffsets = [
+                    [10, -12], [10, 18], [10, -12],
+                    [-10, 18], [10, -12], [-10, 18]
+                ];
+                screenArm.slice(1).forEach((point, index) => {
+                    const [offsetX, offsetY] = jointLabelOffsets[index];
+                    const anchor = offsetX < 0 ? 'end' : 'start';
+                    drawing += `<text x="${point[0] + offsetX}" y="${point[1] + offsetY}" fill="#0056b3" font-size="14" font-weight="700" text-anchor="${anchor}" dominant-baseline="middle" paint-order="stroke" stroke="#fafafa" stroke-width="4" stroke-linejoin="round">J${index + 1}</text>`;
+                });
+                if (projectedTarget) {
+                    const target = screenPoint(projectedTarget);
+                    const tool = screenArm[screenArm.length - 1];
+                    drawing += `<line x1="${tool[0]}" y1="${tool[1]}" x2="${target[0]}" y2="${target[1]}" stroke="#ff9500" stroke-width="2" stroke-dasharray="7 6"/>`;
+                    drawing += `<circle cx="${target[0]}" cy="${target[1]}" r="10" fill="#ff3b30" stroke="#ffffff" stroke-width="3"/>`;
+                    drawing += `<path d="M ${target[0] - 15} ${target[1]} H ${target[0] + 15} M ${target[0]} ${target[1] - 15} V ${target[1] + 15}" stroke="#ff3b30" stroke-width="2"/>`;
+                }
+                drawing += renderAxisDirections(view);
+                drawing += `<text x="14" y="402" fill="#636366" font-size="13">${view.axes} · mm</text>`;
+                svg.innerHTML = drawing;
+            });
+        }
+
+        const rotatableView = document.getElementById('view-3d');
+        let orbitDrag = null;
+        const minimumElevation = 0.08;
+        const maximumElevation = Math.PI / 2 - minimumElevation;
+        const radiansPerPixel = 0.01;
+
+        rotatableView.addEventListener('pointerdown', event => {
+            if (event.pointerType === 'mouse' && event.button !== 0) {
+                return;
+            }
+            orbitDrag = {
+                pointerId: event.pointerId,
+                x: event.clientX,
+                y: event.clientY
+            };
+            rotatableView.setPointerCapture(event.pointerId);
+            rotatableView.classList.add('is-dragging');
+            event.preventDefault();
+        });
+
+        rotatableView.addEventListener('pointermove', event => {
+            if (!orbitDrag || event.pointerId !== orbitDrag.pointerId) {
+                return;
+            }
+            const deltaX = event.clientX - orbitDrag.x;
+            const deltaY = event.clientY - orbitDrag.y;
+            orbitDrag.x = event.clientX;
+            orbitDrag.y = event.clientY;
+            camera.azimuth += deltaX * radiansPerPixel;
+            camera.elevation = Math.max(
+                minimumElevation,
+                Math.min(
+                    maximumElevation,
+                    camera.elevation + deltaY * radiansPerPixel
+                )
+            );
+            renderRobotViews();
+        });
+
+        function finishOrbitDrag(event) {
+            if (!orbitDrag || event.pointerId !== orbitDrag.pointerId) {
+                return;
+            }
+            orbitDrag = null;
+            rotatableView.classList.remove('is-dragging');
+        }
+
+        rotatableView.addEventListener('pointerup', finishOrbitDrag);
+        rotatableView.addEventListener('pointercancel', finishOrbitDrag);
+        rotatableView.addEventListener('keydown', event => {
+            const rotationStep = Math.PI / 24;
+            if (event.key === 'ArrowLeft') {
+                camera.azimuth -= rotationStep;
+            } else if (event.key === 'ArrowRight') {
+                camera.azimuth += rotationStep;
+            } else if (event.key === 'ArrowUp') {
+                camera.elevation = Math.min(
+                    maximumElevation,
+                    camera.elevation + rotationStep
+                );
+            } else if (event.key === 'ArrowDown') {
+                camera.elevation = Math.max(
+                    minimumElevation,
+                    camera.elevation - rotationStep
+                );
+            } else {
+                return;
+            }
+            event.preventDefault();
+            renderRobotViews();
+        });
+        document.getElementById('reset-3d-view').addEventListener('click', () => {
+            camera.azimuth = defaultCamera.azimuth;
+            camera.elevation = defaultCamera.elevation;
+            renderRobotViews();
+            rotatableView.focus();
+        });
+
+        async function loadRobotPose() {
+            const status = document.getElementById('pose-status');
+            status.textContent = 'Reading live robot pose…';
+            predictedArmPoints = null;
+            predictedJointDegrees = null;
+            targetPoint = null;
+            const targetStatus = document.getElementById('target-status');
+            targetStatus.classList.remove('warning');
+            targetStatus.textContent = 'No target preview.';
+            renderCalculationDetails(null);
+            renderSegmentDetails();
+            renderRobotViews();
+            try {
+                const response = await fetch('/robot-state');
+                const result = await response.json();
+                if (!response.ok) {
+                    throw new Error(result.error || 'Unable to read robot pose');
+                }
+                armPoints = result.points;
+                currentJointDegrees = result.joint_degrees;
+                const confirmButton = document.getElementById('confirm-calibration-button');
+                if (confirmButton) {
+                    confirmButton.hidden = true;
+                }
+                renderSegmentDetails();
+                status.textContent = formatLivePoseStatus(
+                    result.xyz,
+                    result.joint_degrees
+                );
+                renderRobotViews();
+                return true;
+            } catch (error) {
+                status.textContent = `Reference pose shown; live pose unavailable: ${error.message}`;
+                return false;
+            }
+        }
+
+        async function calibrateZeroPose() {
+            if (!window.confirm(
+                'First align all joints to the DH zero reference pose. This action only reads encoder positions; it will not move the motors. Capture this pose as zero?'
+            )) {
+                return;
+            }
+            const status = document.getElementById('pose-status');
+            status.textContent = 'Capturing DH zero from encoder readings; motors will not move…';
+            try {
+                const response = await postRequest('/calibrate-zero');
+                const result = await response.json();
+                if (!response.ok) {
+                    throw new Error(result.error || 'Unable to capture DH zero');
+                }
+
+                armPoints = result.points;
+                currentJointDegrees = result.joint_degrees;
+                const confirmButton = document.getElementById('confirm-calibration-button');
+                if (confirmButton) {
+                    confirmButton.hidden = true;
+                }
+                predictedArmPoints = null;
+                predictedJointDegrees = null;
+                targetPoint = null;
+                document.getElementById('target-status').textContent =
+                    'No target preview.';
+                document.getElementById('target-status').classList.remove('warning');
+                renderCalculationDetails(null);
+                renderSegmentDetails();
+                status.textContent =
+                    `DH zero captured for this run; no motors moved. ${formatLivePoseStatus(result.xyz, result.joint_degrees)}`;
+                renderRobotViews();
+            } catch (error) {
+                status.textContent = `Unable to capture DH zero: ${error.message}`;
+            }
+        }
+
+        async function confirmSavedCalibration() {
+            if (!window.confirm(
+                'Verify that the arm is physically at DH zero before activating the saved encoder offsets. Continue?'
+            )) {
+                return;
+            }
+            const status = document.getElementById('pose-status');
+            status.textContent = 'Confirming saved calibration for this run…';
+            try {
+                const response = await postRequest('/api/v1/calibration/confirm');
+                const result = await response.json();
+                if (!response.ok) {
+                    throw new Error(result.error || 'Unable to confirm saved calibration');
+                }
+                status.textContent = 'Saved DH-zero calibration confirmed for this run.';
+                document.getElementById('confirm-calibration-button').hidden = true;
+                await loadRobotPose();
+            } catch (error) {
+                status.textContent = `Unable to confirm calibration: ${error.message}`;
+            }
+        }
+
+        async function resetSoftwareStop() {
+            if (!window.confirm(
+                'Only reset after inspecting the robot and ensuring the area is safe. Reset the software stop latch?'
+            )) {
+                return;
+            }
+            await postAction('/api/v1/safety/reset', { operator_confirmed: true });
+        }
+
+        document.getElementById('target-form').addEventListener('submit', async event => {
+            event.preventDefault();
+            const targetStatus = document.getElementById('target-status');
+            targetStatus.classList.remove('warning');
+            const offset = ['dx', 'dy', 'dz'].map(axis => Number(document.getElementById('target-' + axis).value));
+            if (!offset.every(Number.isFinite)) {
+                targetStatus.textContent = 'Enter finite offsets for ΔX, ΔY, and ΔZ.';
+                return;
+            }
+            predictedArmPoints = null;
+            predictedJointDegrees = null;
+            targetPoint = null;
+            renderCalculationDetails(null);
+            renderSegmentDetails();
+            renderRobotViews();
+            targetStatus.textContent = 'Calculating predicted arm pose…';
+            const query = new URLSearchParams({
+                dx: String(offset[0]),
+                dy: String(offset[1]),
+                dz: String(offset[2])
+            });
+            try {
+                const response = await postRequest('/cartesian-preview?' + query);
+                const result = await response.json();
+                if (!response.ok) {
+                    throw new Error(result.error || 'Unable to calculate target pose');
+                }
+                armPoints = result.current_points;
+                predictedArmPoints = result.predicted_points;
+                targetPoint = result.target_xyz;
+                currentJointDegrees = result.current_joint_degrees;
+                predictedJointDegrees = result.predicted_joint_degrees;
+                renderCalculationDetails(result, offset);
+                renderSegmentDetails();
+                document.getElementById('pose-status').textContent =
+                    formatLivePoseStatus(
+                        result.current_xyz,
+                        result.current_joint_degrees
+                    );
+                const targetText = result.target_xyz.map(value => value.toFixed(1)).join(', ');
+                const jointChanges = result.joint_delta_degrees.map(value => value.toFixed(1)).join(', ');
+                const motorRotations = result.motor_rotation_changes
+                    .map((degrees, index) => `M${index + 1} ${degrees.toFixed(1)}°`)
+                    .join(', ');
+                const previewSummary =
+                    `Predicted target XYZ (${targetText}) mm; joint Δ° (J1–J6): (${jointChanges}); motor-shaft Δ°: ${motorRotations}. M5/M6 form the differential wrist pair. Preview only; no motors moved.`;
+                const violations = result.joint_limit_violations || [];
+                if (violations.length) {
+                    const details = violations
+                        .map(({ joint, delta_degrees, limit_degrees }) =>
+                            `J${joint} ${delta_degrees.toFixed(2)}° (limit ±${limit_degrees.toFixed(2)}°)`
+                        )
+                        .join('; ');
+                    targetStatus.classList.add('warning');
+                    targetStatus.textContent =
+                        `WARNING — over joint limit: ${details}. ${previewSummary}`;
+                } else {
+                    targetStatus.textContent = previewSummary;
+                }
+                renderRobotViews();
+            } catch (error) {
+                predictedArmPoints = null;
+                predictedJointDegrees = null;
+                targetPoint = null;
+                renderCalculationDetails(null);
+                renderSegmentDetails();
+                targetStatus.classList.remove('warning');
+                targetStatus.textContent = `Unable to preview target: ${error.message}`;
+                renderRobotViews();
+            }
+        });
+
+        document.getElementById('clear-target').addEventListener('click', () => {
+            predictedArmPoints = null;
+            predictedJointDegrees = null;
+            targetPoint = null;
+            renderCalculationDetails(null);
+            const targetStatus = document.getElementById('target-status');
+            targetStatus.classList.remove('warning');
+            targetStatus.textContent = 'No target preview.';
+            renderSegmentDetails();
+            renderRobotViews();
+        });
+
+        renderSegmentDetails();
+        renderRobotViews();

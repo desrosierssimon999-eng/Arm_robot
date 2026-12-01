@@ -1,0 +1,339 @@
+* { box-sizing: border-box; margin: 0; padding: 0; }
+        body { 
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; 
+            background: #f2f2f7; 
+            color: #1c1c1e;
+            padding: 20px 10px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+        h1 { font-size: 26px; font-weight: 700; margin-bottom: 20px; text-align: center; }
+        .mode-badge {
+            align-self: center;
+            margin: -12px 0 16px;
+            padding: 6px 12px;
+            border-radius: 999px;
+            background: #e5e5ea;
+            font-size: 13px;
+            font-weight: 700;
+        }
+        
+        /* Main Container for Mobile Constraints */
+        .container {
+            width: 100%;
+            max-width: 1000px;
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+        }
+        .tool-and-calibration-controls {
+            display: grid;
+            grid-template-columns: minmax(220px, 0.8fr) minmax(0, 2.2fr);
+            align-items: start;
+            gap: 12px;
+        }
+        .calibration-card {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+        .calibration-card h2,
+        .cartesian-panel h2,
+        .manual-controls h2 {
+            font-size: 17px;
+        }
+        .calibration-card .visual-button { width: 100%; }
+        .cartesian-panel { min-width: 0; }
+        .tool-jog-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 10px;
+            margin-top: 12px;
+        }
+        .manual-controls { min-width: 0; }
+        .manual-controls > h2 { margin-bottom: 10px; }
+        .manual-control-layout {
+            display: grid;
+            grid-template-columns: minmax(0, 3fr) minmax(200px, 1fr);
+            align-items: start;
+            gap: 12px;
+        }
+        .joint-controls-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 10px;
+            min-width: 0;
+        }
+        .compact-control-card { padding: 10px; }
+        .compact-control-card .motor-title {
+            font-size: 12px;
+            line-height: 1.3;
+            margin-bottom: 8px;
+        }
+        .compact-control-card .btn-group { gap: 6px; }
+        .compact-control-card .btn {
+            border-radius: 8px;
+            font-size: 12px;
+            line-height: 1.2;
+            padding: 9px 5px;
+        }
+        .compact-control-card .speed-control,
+        .compact-control-card .increment-control {
+            font-size: 12px;
+            margin-top: 8px;
+        }
+        .compact-control-card .speed-slider,
+        .compact-control-card .increment-slider {
+            margin-top: 4px;
+        }
+        .control-hint {
+            margin-top: 10px;
+            color: #636366;
+            font-size: 13px;
+            line-height: 1.4;
+        }
+        .visual-card {
+            background: #ffffff;
+            border-radius: 14px;
+            padding: 14px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.05);
+        }
+        .visual-heading, .visual-actions {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+        }
+        .visual-heading { margin-bottom: 10px; }
+        .visual-heading-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+        .visual-heading h2 { font-size: 18px; }
+        .pose-status, .target-status {
+            color: #636366;
+            font-size: 13px;
+            line-height: 1.4;
+            margin-top: 6px;
+        }
+        .target-status.warning { color: #b42318; font-weight: 700; }
+        .pose-status { overflow-wrap: anywhere; white-space: pre-line; }
+        .visual-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 12px;
+        }
+        .view-card {
+            min-width: 0;
+            border: 1px solid #e5e5ea;
+            border-radius: 10px;
+            padding: 8px;
+        }
+        .view-card-heading {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+        }
+        .view-card h3 {
+            color: #636366;
+            font-size: 13px;
+            font-weight: 600;
+            margin: 2px 4px 6px;
+        }
+        .robot-view { display: block; width: 100%; height: auto; }
+        .rotatable-view { cursor: grab; touch-action: none; }
+        .rotatable-view.is-dragging { cursor: grabbing; }
+        .rotatable-view:focus-visible { outline: 2px solid #007aff; outline-offset: 2px; }
+        .view-reset { flex: none; font-size: 12px; padding: 6px 8px; }
+        .view-hint {
+            color: #636366;
+            font-size: 12px;
+            line-height: 1.4;
+            margin-top: 8px;
+        }
+        .visual-legend {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 12px;
+            margin-top: 10px;
+            color: #636366;
+            font-size: 12px;
+        }
+        .legend-item { display: inline-flex; align-items: center; gap: 5px; }
+        .legend-swatch { width: 10px; height: 10px; border-radius: 50%; }
+        .legend-current { background: #007aff; }
+        .legend-predicted { background: #34c759; }
+        .legend-target { background: #ff3b30; }
+        .segment-details { margin-top: 14px; }
+        .segment-details h3 {
+            color: #1c1c1e;
+            font-size: 14px;
+            margin-bottom: 6px;
+        }
+        .segment-table-scroll { overflow-x: auto; }
+        .segment-table {
+            border-collapse: collapse;
+            font-size: 12px;
+            min-width: 700px;
+            width: 100%;
+        }
+        .segment-table th, .segment-table td {
+            border-bottom: 1px solid #e5e5ea;
+            padding: 7px 9px;
+            text-align: right;
+            white-space: nowrap;
+        }
+        .segment-table th:first-child, .segment-table td:first-child {
+            text-align: left;
+        }
+        .segment-table thead { color: #636366; }
+        .calculation-details {
+            border: 1px solid #e5e5ea;
+            border-radius: 10px;
+            margin-top: 12px;
+        }
+        .calculation-details summary {
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: 600;
+            padding: 10px 12px;
+        }
+        .calculation-details-content {
+            padding: 0 12px 12px;
+        }
+        .calculation-details-content section { margin-top: 12px; }
+        .calculation-details-content h4 {
+            font-size: 13px;
+            margin-bottom: 5px;
+        }
+        .calculation-details-content p {
+            color: #636366;
+            font-size: 12px;
+            line-height: 1.5;
+            margin: 4px 0;
+        }
+        .calculation-details-content pre {
+            background: #f7f7fa;
+            border-radius: 6px;
+            font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+            margin: 5px 0;
+            overflow-x: auto;
+            padding: 8px;
+            white-space: pre;
+        }
+        .target-form {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(75px, 1fr)) auto;
+            gap: 8px;
+            align-items: end;
+            margin-top: 12px;
+        }
+        .target-form label {
+            color: #636366;
+            display: flex;
+            flex-direction: column;
+            font-size: 12px;
+            gap: 4px;
+        }
+        .target-form input {
+            border: 1px solid #c7c7cc;
+            border-radius: 8px;
+            font: inherit;
+            min-width: 0;
+            padding: 9px;
+        }
+        .visual-button {
+            background: #007aff;
+            border: 0;
+            border-radius: 8px;
+            color: #fff;
+            cursor: pointer;
+            font: inherit;
+            font-weight: 600;
+            padding: 10px 12px;
+        }
+        .visual-button.secondary {
+            background: #e5e5ea;
+            color: #1c1c1e;
+        }
+        @media (max-width: 700px) {
+            .tool-and-calibration-controls,
+            .manual-control-layout { grid-template-columns: 1fr; }
+            .joint-controls-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            .tool-jog-grid { grid-template-columns: 1fr; }
+            .visual-grid { grid-template-columns: 1fr; }
+            .visual-heading, .visual-actions { align-items: flex-start; flex-direction: column; }
+            .target-form { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+            .target-form button { grid-column: span 3; }
+        }
+        @media (max-width: 420px) {
+            .joint-controls-grid { grid-template-columns: 1fr; }
+        }
+
+        /* Motor Control Card Layout */
+        .motor-card {
+            background: #ffffff;
+            border-radius: 14px;
+            padding: 14px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.05);
+        }
+        .motor-title {
+            font-size: 15px;
+            font-weight: 600;
+            color: #8e8e93;
+            margin-bottom: 10px;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+
+        /* Button Grid Layout (2 actions per row side-by-side) */
+        .btn-group {
+            display: flex;
+            gap: 10px;
+        }
+        .speed-control, .increment-control {
+            display: flex;
+            justify-content: space-between;
+            margin-top: 12px;
+            font-size: 14px;
+            font-weight: 600;
+        }
+        .speed-slider, .increment-slider {
+            width: 100%;
+            margin-top: 8px;
+            accent-color: #007aff;
+        }
+        .btn {
+            flex: 1;
+            padding: 16px 8px;
+            font-size: 16px;
+            font-weight: 600;
+            color: #ffffff;
+            background: #007aff; /* Apple Blue */
+            border: none;
+            border-radius: 10px;
+            cursor: pointer;
+            box-shadow: 0 2px 4px rgba(0,122,255,0.15);
+            transition: opacity 0.1s ease;
+        }
+        .btn:active { opacity: 0.7; }
+        
+        /* Master Stop Button Configuration */
+        .btn-stop {
+            background: #ff3b30; /* Apple Red */
+            padding: 20px;
+            font-size: 20px;
+            margin-top: 10px;
+            box-shadow: 0 4px 10px rgba(255,59,48,0.25);
+        }
+.software-stop-panel {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+}
+.software-stop-warning {
+    color: #8a1c13;
+    font-size: 13px;
+    font-weight: 700;
+    text-align: center;
+}

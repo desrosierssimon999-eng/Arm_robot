@@ -1,0 +1,277 @@
+"""REST endpoints. Physical commands use POST and require a session CSRF token."""
+
+import hmac
+import logging
+import re
+
+from flask import Blueprint, current_app, jsonify, request, session
+
+from ..kinematics import JointMotionLimitError, UnreachableTargetError
+from ..services.motion import (
+    RobotNotReadyError,
+    SoftwareStopError,
+    SoftwareStopLatchedError,
+)
+
+
+api = Blueprint("robot_api", __name__)
+_LOGGER = logging.getLogger(__name__)
+
+
+def _runtime():
+    return current_app.extensions["robot_runtime"]
+
+
+def _json_body():
+    body = request.get_json(silent=True)
+    if body is None:
+        return {}
+    if not isinstance(body, dict):
+        raise ValueError("Request body must be a JSON object")
+    return body
+
+
+def _value(name, *, query_name=None):
+    body = _json_body()
+    if name in body:
+        return body[name]
+    return request.args.get(query_name or name)
+
+
+def _integer(name):
+    value = _value(name)
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be a whole number")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and re.fullmatch(r"[+-]?\d+", value.strip()):
+        return int(value)
+    raise ValueError(f"{name} must be a whole number")
+
+
+def _execute(coroutine, *, success_status=200):
+    try:
+        result = _runtime().submit(coroutine, timeout=180)
+        return jsonify(result), success_status
+    except (UnreachableTargetError, JointMotionLimitError) as error:
+        return jsonify(error=str(error)), 422
+    except (RobotNotReadyError, SoftwareStopLatchedError) as error:
+        return jsonify(error=str(error)), 409
+    except SoftwareStopError as error:
+        _LOGGER.exception("One or more actuators failed to stop")
+        return jsonify(error=str(error), failures=error.failures), 503
+    except ValueError as error:
+        return jsonify(error=str(error)), 400
+    except TimeoutError as error:
+        _LOGGER.exception("Robot command timed out")
+        return jsonify(error=str(error)), 504
+    except Exception:
+        _LOGGER.exception("Robot command failed")
+        return jsonify(error="Robot command failed; consult server logs"), 500
+
+
+@api.before_app_request
+def require_csrf_token():
+    if request.method != "POST":
+        return None
+    expected = session.get("csrf_token")
+    supplied = request.headers.get("X-CSRF-Token", "")
+    if not expected or not hmac.compare_digest(expected, supplied):
+        return jsonify(error="Missing or invalid CSRF token"), 403
+    return None
+
+
+@api.get("/api/v1/status")
+@api.get("/status")
+def status():
+    return _execute(_runtime().motion.status())
+
+
+@api.get("/api/v1/robot-state")
+@api.get("/robot-state")
+def robot_state():
+    return _execute(_runtime().motion.read_robot_state())
+
+
+@api.post("/api/v1/calibration/zero")
+@api.post("/calibrate-zero")
+def capture_dh_zero():
+    return _execute(_runtime().motion.capture_dh_zero())
+
+
+@api.post("/api/v1/calibration/confirm")
+def confirm_saved_calibration():
+    return _execute(_runtime().motion.confirm_stored_calibration())
+
+
+@api.post("/api/v1/cartesian/preview")
+@api.post("/cartesian-preview")
+def cartesian_preview():
+    try:
+        body = _json_body()
+        raw_offset = tuple(
+            body[axis] if axis in body else request.args.get(f"d{axis}", "")
+            for axis in ("x", "y", "z")
+        )
+        if any(isinstance(value, bool) for value in raw_offset):
+            raise ValueError("Boolean XYZ offsets are not valid")
+        offset = tuple(float(value) for value in raw_offset)
+    except (TypeError, ValueError) as error:
+        return jsonify(error=f"XYZ offsets must be numeric: {error}"), 400
+    return _execute(_runtime().motion.preview_cartesian(offset))
+
+
+@api.post("/api/v1/cartesian/increment")
+@api.post("/cartesian-increment")
+def set_cartesian_increment():
+    try:
+        axis = _value("axis")
+        value = _integer("value")
+        _runtime().settings.set_cartesian_step(axis, value)
+        return jsonify(axis=axis, step_mm=value)
+    except (TypeError, ValueError) as error:
+        return jsonify(error=str(error)), 400
+
+
+@api.post("/api/v1/cartesian/jog")
+@api.post("/cartesian-jog")
+def cartesian_jog():
+    try:
+        axis = _value("axis")
+        direction = _integer("direction")
+        raw_step = _value("step_mm")
+        step_mm = (
+            _runtime().settings.cartesian_step(axis)
+            if raw_step is None
+            else _integer("step_mm")
+        )
+    except (TypeError, ValueError, KeyError) as error:
+        return jsonify(error=f"Invalid Cartesian jog parameters: {error}"), 400
+    try:
+        _runtime().settings.set_cartesian_step(axis, step_mm)
+    except (TypeError, ValueError) as error:
+        return jsonify(error=str(error)), 400
+    return _execute(_runtime().motion.jog_cartesian(axis, direction, step_mm))
+
+
+def _manual_command(command):
+    return _execute(_runtime().motion.move_manual(command))
+
+
+@api.post("/api/v1/manual/<command>")
+def manual_command(command):
+    return _manual_command(command)
+
+
+@api.post("/api/v1/diagnostics/joints/<int:joint_number>/positive-step")
+@api.post("/test/<int:joint_number>")
+def test_joint_direction(joint_number):
+    return _execute(_runtime().motion.test_joint_direction(joint_number))
+
+
+_LEGACY_MANUAL_COMMANDS = (
+    "forward",
+    "backward",
+    "upward",
+    "downward",
+    "upward2",
+    "downward2",
+    "rot_clockwise",
+    "rot_counter_clockwise",
+    "rot_clockwise2",
+    "rot_counter_clockwise2",
+    "rot_clockwise3",
+    "rot_counter_clockwise3",
+)
+
+
+def _register_legacy_manual_routes():
+    for command in _LEGACY_MANUAL_COMMANDS:
+        api.add_url_rule(
+            f"/{command}",
+            endpoint=f"legacy_{command}",
+            view_func=lambda command=command: _manual_command(command),
+            methods=["POST"],
+        )
+
+
+_register_legacy_manual_routes()
+
+
+@api.post("/api/v1/gripper/<action>")
+def gripper_command(action):
+    directions = {"open": 1, "close": -1}
+    if action not in directions:
+        return jsonify(error="Gripper action must be 'open' or 'close'"), 400
+    return _execute(_runtime().motion.move_gripper(directions[action]))
+
+
+for _action in ("open", "close"):
+    api.add_url_rule(
+        f"/{_action}",
+        endpoint=f"legacy_gripper_{_action}",
+        view_func=lambda action=_action: _execute(
+            _runtime().motion.move_gripper(1 if action == "open" else -1)
+        ),
+        methods=["POST"],
+    )
+
+
+@api.post("/api/v1/motors/<int:motor_number>/settings")
+def update_motor_settings(motor_number):
+    try:
+        body = _json_body()
+        if "speed_percent" in body:
+            value = body["speed_percent"]
+            if type(value) is not int:
+                raise ValueError("speed_percent must be a whole number")
+            _runtime().settings.set_motor_speed(motor_number, value)
+            return jsonify(motor=motor_number, speed_percent=value)
+        if "increment" in body:
+            value = body["increment"]
+            if type(value) is not int:
+                raise ValueError("increment must be a whole number")
+            _runtime().settings.set_motor_increment(motor_number, value)
+            return jsonify(motor=motor_number, increment=value)
+        raise ValueError("Specify speed_percent or increment")
+    except (TypeError, ValueError) as error:
+        return jsonify(error=str(error)), 400
+
+
+@api.post("/speed")
+def legacy_set_motor_speed():
+    try:
+        motor_number = int(request.args.get("motor", ""))
+        value = _integer("value")
+        _runtime().settings.set_motor_speed(motor_number, value)
+        return jsonify(motor=motor_number, speed_percent=value)
+    except (TypeError, ValueError) as error:
+        return jsonify(error=str(error)), 400
+
+
+@api.post("/increment")
+def legacy_set_motor_increment():
+    try:
+        motor_number = int(request.args.get("motor", ""))
+        value = _integer("value")
+        _runtime().settings.set_motor_increment(motor_number, value)
+        return jsonify(motor=motor_number, increment=value)
+    except (TypeError, ValueError) as error:
+        return jsonify(error=str(error)), 400
+
+
+@api.post("/api/v1/safety/stop")
+@api.post("/stop")
+def software_emergency_stop():
+    return _execute(_runtime().motion.emergency_stop())
+
+
+@api.post("/api/v1/safety/reset")
+def reset_software_stop():
+    try:
+        operator_confirmed = _json_body().get("operator_confirmed")
+    except ValueError as error:
+        return jsonify(error=str(error)), 400
+    return _execute(
+        _runtime().motion.reset_software_stop(operator_confirmed)
+    )

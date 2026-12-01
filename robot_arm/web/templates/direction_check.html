@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="csrf-token" content="{{ csrf_token }}">
+    <title>Joint Direction Check</title>
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            padding: 24px 12px;
+            color: #1c1c1e;
+            background: #f2f2f7;
+            font: 16px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        }
+        main { width: 100%; max-width: 520px; margin: auto; }
+        h1 { font-size: 24px; }
+        .notice, .joint {
+            margin: 12px 0;
+            padding: 16px;
+            border-radius: 12px;
+            background: white;
+            box-shadow: 0 2px 8px #0000000d;
+        }
+        .notice { line-height: 1.5; }
+        .joint { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+        button {
+            min-width: 120px;
+            padding: 14px;
+            border: 0;
+            border-radius: 9px;
+            color: white;
+            background: #007aff;
+            font-size: 16px;
+            font-weight: 600;
+        }
+        button:disabled { opacity: 0.55; }
+        #status { min-height: 1.5em; margin: 12px 2px; }
+    </style>
+</head>
+<body>
+<main>
+    <h1>Joint Direction Check</h1>
+    <div class="notice">
+        Each click makes one slow, bounded <strong>+1° DH joint step</strong>
+        (positive follows the right-hand rule around that joint's DH axis).
+        Stop any other arm-control program first. Test one joint at a time from a
+        clear, stable pose. Be ready to cut motor power if anything moves
+        unexpectedly. This page is not an emergency stop.
+        For joints 5 and 6, both wrist motors move as a coordinated pair; watch
+        for unintended motion on the other wrist joint. Change the corresponding
+        motor direction sign in <code>robot_arm/config.py</code> if a joint
+        moves opposite to its DH-positive direction.
+    </div>
+    {% for axis in axes %}
+    <section class="joint">
+        <strong>Joint {{ axis }}</strong>
+        <button type="button" data-axis="{{ axis }}">Test +1°</button>
+    </section>
+    {% endfor %}
+    <p id="status" role="status">Ready. Click only one joint at a time.</p>
+</main>
+<script>
+    const buttons = [...document.querySelectorAll("button[data-axis]")];
+    const status = document.getElementById("status");
+    const csrfToken = document.querySelector('meta[name="csrf-token"]').content;
+    buttons.forEach((button) => {
+        button.addEventListener("click", async () => {
+            buttons.forEach((item) => item.disabled = true);
+            status.textContent = `Moving joint ${button.dataset.axis} by +1°…`;
+            try {
+                const response = await fetch(`/test/${button.dataset.axis}`, {
+                    method: "POST",
+                    headers: {"X-CSRF-Token": csrfToken}
+                });
+                const result = await response.json();
+                if (!response.ok) throw new Error(result.error || "Move failed");
+                status.textContent =
+                    `Joint ${result.joint} completed one +${result.step_degrees}° step.`;
+            } catch (error) {
+                status.textContent = `Error: ${error.message}`;
+            } finally {
+                buttons.forEach((item) => item.disabled = false);
+            }
+        });
+    });
+</script>
+</body>
+</html>

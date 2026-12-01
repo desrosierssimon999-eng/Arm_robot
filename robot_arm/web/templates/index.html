@@ -1,0 +1,236 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="csrf-token" content="{{ csrf_token }}">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Pi Motor Control</title>
+        <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+
+</head>
+<body>
+    <div class="container">
+        <h1>Remote Control</h1>
+        <p class="mode-badge">Control mode: {{ robot_mode|upper }}</p>
+        <div class="tool-and-calibration-controls">
+            <section class="visual-card calibration-card" aria-label="DH zero calibration">
+                <h2>DH Zero Calibration</h2>
+                <button class="visual-button secondary" type="button" onclick="calibrateZeroPose()">Capture DH zero</button>
+                {% if calibration.state == 'confirmation_required' %}
+                <p class="pose-status" id="pose-status" role="status">A saved calibration is available but is not active. Verify the arm is at its mechanical DH zero before confirming it for this run.</p>
+                <button class="visual-button" id="confirm-calibration-button" type="button" onclick="confirmSavedCalibration()">Confirm saved calibration for this run</button>
+                {% elif calibration.state == 'active' %}
+                <p class="pose-status" id="pose-status" role="status">DH-zero calibration is active for this run. Refresh live pose to read the current encoder positions.</p>
+                {% else %}
+                <p class="pose-status" id="pose-status" role="status">Reference model, not measured: all six joint angles are 0°. Align the arm to DH zero, then capture encoder offsets; this does not move the motors. A saved calibration must be confirmed after each app restart.</p>
+                {% endif %}
+            </section>
+            <section class="visual-card cartesian-panel" aria-label="Cartesian tool controls">
+                <h2>Tool controls (X, Y, Z)</h2>
+                <p class="control-hint">Choose an independent 1–200 mm increment for each axis. A jog can be rejected if it is unreachable or any joint would move more than {{ max_joint_change_degrees|int }}°. Capture or confirm DH zero before moving.</p>
+                <div class="tool-jog-grid">
+                    <div class="motor-card compact-control-card">
+                        <div class="motor-title">Tool X</div>
+                        <div class="btn-group">
+                            <button class="btn" onclick="jogCartesian('x', 1)">X + (<span id="cartesian-step-plus-x">{{ cartesian_increments_mm['x'] }}</span> mm)</button>
+                            <button class="btn" onclick="jogCartesian('x', -1)">X − (<span id="cartesian-step-minus-x">{{ cartesian_increments_mm['x'] }}</span> mm)</button>
+                        </div>
+                        <label class="increment-control" for="cartesian-step-x"><span>Increment</span><output id="cartesian-step-value-x">{{ cartesian_increments_mm['x'] }} mm</output></label>
+                        <input class="increment-slider" id="cartesian-step-x" type="range" min="{{ cartesian_step_min_mm }}" max="{{ cartesian_step_max_mm }}" step="1" value="{{ cartesian_increments_mm['x'] }}" aria-label="Tool X increment per press in millimeters" oninput="updateCartesianStepLabel('x', this.value)" onchange="setCartesianIncrement('x', this.value)">
+                    </div>
+                    <div class="motor-card compact-control-card">
+                        <div class="motor-title">Tool Y</div>
+                        <div class="btn-group">
+                            <button class="btn" onclick="jogCartesian('y', 1)">Y + (<span id="cartesian-step-plus-y">{{ cartesian_increments_mm['y'] }}</span> mm)</button>
+                            <button class="btn" onclick="jogCartesian('y', -1)">Y − (<span id="cartesian-step-minus-y">{{ cartesian_increments_mm['y'] }}</span> mm)</button>
+                        </div>
+                        <label class="increment-control" for="cartesian-step-y"><span>Increment</span><output id="cartesian-step-value-y">{{ cartesian_increments_mm['y'] }} mm</output></label>
+                        <input class="increment-slider" id="cartesian-step-y" type="range" min="{{ cartesian_step_min_mm }}" max="{{ cartesian_step_max_mm }}" step="1" value="{{ cartesian_increments_mm['y'] }}" aria-label="Tool Y increment per press in millimeters" oninput="updateCartesianStepLabel('y', this.value)" onchange="setCartesianIncrement('y', this.value)">
+                    </div>
+                    <div class="motor-card compact-control-card">
+                        <div class="motor-title">Tool Z</div>
+                        <div class="btn-group">
+                            <button class="btn" onclick="jogCartesian('z', 1)">Z + (<span id="cartesian-step-plus-z">{{ cartesian_increments_mm['z'] }}</span> mm)</button>
+                            <button class="btn" onclick="jogCartesian('z', -1)">Z − (<span id="cartesian-step-minus-z">{{ cartesian_increments_mm['z'] }}</span> mm)</button>
+                        </div>
+                        <label class="increment-control" for="cartesian-step-z"><span>Increment</span><output id="cartesian-step-value-z">{{ cartesian_increments_mm['z'] }} mm</output></label>
+                        <input class="increment-slider" id="cartesian-step-z" type="range" min="{{ cartesian_step_min_mm }}" max="{{ cartesian_step_max_mm }}" step="1" value="{{ cartesian_increments_mm['z'] }}" aria-label="Tool Z increment per press in millimeters" oninput="updateCartesianStepLabel('z', this.value)" onchange="setCartesianIncrement('z', this.value)">
+                    </div>
+                </div>
+            </section>
+        </div>
+        <section class="manual-controls" aria-label="Single motor controls">
+            <h2>Single motor controls</h2>
+            <div class="manual-control-layout">
+                <section class="joint-controls-grid" aria-label="Joint motor controls">
+        <!-- Motor 1 -->
+        <div class="motor-card compact-control-card">
+            <div class="motor-title">Motor 1 (Horizontal)</div>
+            <div class="btn-group">
+                <button class="btn" onclick="postAction('/forward')">FORWARD ⬆️</button>
+                <button class="btn" onclick="postAction('/backward')">BACKWARD ⬇️</button>
+            </div>
+            <label class="speed-control" for="speed-1"><span>Speed</span><output id="speed-value-1">{{ speed_percent['motor1'] }}%</output></label>
+            <input class="speed-slider" id="speed-1" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor1'] }}" aria-label="Motor 1 speed" oninput="updateSpeedLabel(1, this.value)" onchange="setSpeed(1, this.value)">
+            <label class="increment-control" for="increment-1"><span>Increment</span><output id="increment-value-1">{{ increments['motor1'] }} units</output></label>
+            <input class="increment-slider" id="increment-1" type="range" min="10" max="200" step="10" value="{{ increments['motor1'] }}" aria-label="Motor 1 increment per press" oninput="updateIncrementLabel(1, this.value)" onchange="setIncrement(1, this.value)">
+        </div>
+        
+        <!-- Motor 2 -->
+        <div class="motor-card compact-control-card">
+            <div class="motor-title">Motor 2 (Vertical)</div>
+            <div class="btn-group">
+                <button class="btn" onclick="postAction('/upward')">UPWARD ⬆️</button>
+                <button class="btn" onclick="postAction('/downward')">DOWNWARD ⬇️</button>
+            </div>
+            <label class="speed-control" for="speed-2"><span>Speed</span><output id="speed-value-2">{{ speed_percent['motor2'] }}%</output></label>
+            <input class="speed-slider" id="speed-2" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor2'] }}" aria-label="Motor 2 speed" oninput="updateSpeedLabel(2, this.value)" onchange="setSpeed(2, this.value)">
+            <label class="increment-control" for="increment-2"><span>Increment</span><output id="increment-value-2">{{ increments['motor2'] }} units</output></label>
+            <input class="increment-slider" id="increment-2" type="range" min="10" max="500" step="10" value="{{ increments['motor2'] }}" aria-label="Motor 2 increment per press" oninput="updateIncrementLabel(2, this.value)" onchange="setIncrement(2, this.value)">
+        </div>
+
+        <!-- Motor 3 -->
+        <div class="motor-card compact-control-card">
+            <div class="motor-title">Motor 3 (Auxiliary)</div>
+            <div class="btn-group">
+                <button class="btn" onclick="postAction('/upward2')">UPWARD 2 ⬆️</button>
+                <button class="btn" onclick="postAction('/downward2')">DOWNWARD 2 ⬇️</button>
+            </div>
+            <label class="speed-control" for="speed-3"><span>Speed</span><output id="speed-value-3">{{ speed_percent['motor3'] }}%</output></label>
+            <input class="speed-slider" id="speed-3" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor3'] }}" aria-label="Motor 3 speed" oninput="updateSpeedLabel(3, this.value)" onchange="setSpeed(3, this.value)">
+            <label class="increment-control" for="increment-3"><span>Increment</span><output id="increment-value-3">{{ increments['motor3'] }} units</output></label>
+            <input class="increment-slider" id="increment-3" type="range" min="10" max="400" step="10" value="{{ increments['motor3'] }}" aria-label="Motor 3 increment per press" oninput="updateIncrementLabel(3, this.value)" onchange="setIncrement(3, this.value)">
+        </div>
+        
+        <!-- Motor 4 -->
+        <div class="motor-card compact-control-card">
+            <div class="motor-title">Motor 4 (Rotation 1)</div>
+            <div class="btn-group">
+                <button class="btn" onclick="postAction('/rot_clockwise')">CW 🔄</button>
+                <button class="btn" onclick="postAction('/rot_counter_clockwise')">CCW 🔄</button>
+            </div>
+            <label class="speed-control" for="speed-4"><span>Speed</span><output id="speed-value-4">{{ speed_percent['motor4'] }}%</output></label>
+            <input class="speed-slider" id="speed-4" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor4'] }}" aria-label="Motor 4 speed" oninput="updateSpeedLabel(4, this.value)" onchange="setSpeed(4, this.value)">
+            <label class="increment-control" for="increment-4"><span>Increment</span><output id="increment-value-4">{{ increments['motor4'] }} units</output></label>
+            <input class="increment-slider" id="increment-4" type="range" min="10" max="200" step="10" value="{{ increments['motor4'] }}" aria-label="Motor 4 increment per press" oninput="updateIncrementLabel(4, this.value)" onchange="setIncrement(4, this.value)">
+        </div>
+
+        <!-- Angle 5 -->
+        <div class="motor-card compact-control-card">
+            <div class="motor-title">Angle 5 (Motors 5 + 6, opposite directions)</div>
+            <div class="btn-group">
+                <button class="btn" onclick="postAction('/rot_clockwise2')">CW 🔄</button>
+                <button class="btn" onclick="postAction('/rot_counter_clockwise2')">CCW 🔄</button>
+            </div>
+            <label class="speed-control" for="speed-5"><span>Speed</span><output id="speed-value-5">{{ speed_percent['motor5'] }}%</output></label>
+            <input class="speed-slider" id="speed-5" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor5'] }}" aria-label="Angle 5 speed" oninput="updateSpeedLabel(5, this.value)" onchange="setSpeed(5, this.value)">
+            <label class="increment-control" for="increment-5"><span>Increment</span><output id="increment-value-5">{{ increments['motor5'] }} units</output></label>
+            <input class="increment-slider" id="increment-5" type="range" min="10" max="250" step="10" value="{{ increments['motor5'] }}" aria-label="Angle 5 increment per press" oninput="updateIncrementLabel(5, this.value)" onchange="setIncrement(5, this.value)">
+        </div>
+        
+        <!-- Angle 6 -->
+        <div class="motor-card compact-control-card">
+            <div class="motor-title">Angle 6 (Motors 5 + 6, same direction)</div>
+            <div class="btn-group">
+                <button class="btn" onclick="postAction('/rot_clockwise3')">CW 🔄</button>
+                <button class="btn" onclick="postAction('/rot_counter_clockwise3')">CCW 🔄</button>
+            </div>
+            <label class="speed-control" for="speed-6"><span>Speed</span><output id="speed-value-6">{{ speed_percent['motor6'] }}%</output></label>
+            <input class="speed-slider" id="speed-6" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor6'] }}" aria-label="Angle 6 speed" oninput="updateSpeedLabel(6, this.value)" onchange="setSpeed(6, this.value)">
+            <label class="increment-control" for="increment-6"><span>Increment</span><output id="increment-value-6">{{ increments['motor6'] }} units</output></label>
+            <input class="increment-slider" id="increment-6" type="range" min="10" max="250" step="10" value="{{ increments['motor6'] }}" aria-label="Angle 6 increment per press" oninput="updateIncrementLabel(6, this.value)" onchange="setIncrement(6, this.value)">
+        </div>
+
+                </section>
+                <section class="claw-column" aria-label="Claw controls">
+                    <div class="motor-card compact-control-card">
+                        <div class="motor-title">Claw (PCA9685 Servo)</div>
+                        <div class="btn-group">
+                            <button class="btn" onclick="postAction('/open')">OPEN 🟢</button>
+                            <button class="btn" onclick="postAction('/close')">CLOSE 🔴</button>
+                        </div>
+                        <label class="speed-control" for="speed-7"><span>Speed</span><output id="speed-value-7">{{ speed_percent['motor7'] }}%</output></label>
+                        <input class="speed-slider" id="speed-7" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor7'] }}" aria-label="Claw speed" oninput="updateSpeedLabel(7, this.value)" onchange="setSpeed(7, this.value)">
+                        <label class="increment-control" for="increment-7"><span>Increment</span><output id="increment-value-7">{{ increments['motor7'] }}°</output></label>
+                        <input class="increment-slider" id="increment-7" type="range" min="5" max="50" step="5" value="{{ increments['motor7'] }}" aria-label="Claw increment per press" oninput="updateIncrementLabel(7, this.value)" onchange="setIncrement(7, this.value)">
+                    </div>
+                </section>
+            </div>
+        </section>
+
+        <section class="visual-card" aria-label="Robot visualizer">
+            <div class="visual-heading">
+                <h2>DH Robot Model &amp; Target Point</h2>
+                <div class="visual-heading-actions">
+                    <button class="visual-button secondary" type="button" onclick="loadRobotPose()">Refresh live pose</button>
+                </div>
+            </div>
+            <div class="visual-grid">
+                <div class="view-card"><h3>Top view · X / Y (Z collapsed)</h3><svg class="robot-view" id="view-top" viewBox="0 0 640 420" role="img" aria-label="Top view of the robot; vertical height is hidden"></svg></div>
+                <div class="view-card"><h3>Front view · X / Z</h3><svg class="robot-view" id="view-front" viewBox="0 0 640 420" role="img" aria-label="Front view of the robot"></svg></div>
+                <div class="view-card"><h3>Side view · Y / Z</h3><svg class="robot-view" id="view-side" viewBox="0 0 640 420" role="img" aria-label="Side view of the robot"></svg></div>
+                <div class="view-card">
+                    <div class="view-card-heading">
+                        <h3>3D isometric view</h3>
+                        <button class="visual-button secondary view-reset" id="reset-3d-view" type="button">Reset view</button>
+                    </div>
+                    <svg class="robot-view rotatable-view" id="view-3d" viewBox="0 0 640 420" role="img" tabindex="0" aria-label="Rotatable 3D view of the robot. Drag to rotate or focus and use the arrow keys."></svg>
+                </div>
+            </div>
+            <p class="view-hint">Axis arrows show the positive base-frame directions. Drag the 3D view to rotate it, use arrow keys when it is focused, or select Reset view. Top view projects away Z, so joints at different heights can overlap. In the zero-angle reference pose, J2 and J3 share X/Y but are 260.986 mm apart in Z. The lines join DH frame origins; they are not the physical link surfaces or joint rotation axes. Use the front and side views to see vertical separation.</p>
+            <div class="visual-legend" aria-label="Robot pose legend">
+                <span class="legend-item"><span class="legend-swatch legend-current"></span>Current pose</span>
+                <span class="legend-item"><span class="legend-swatch legend-predicted"></span>Predicted pose (not moved)</span>
+                <span class="legend-item"><span class="legend-swatch legend-target"></span>Desired target</span>
+            </div>
+            <section class="segment-details" aria-label="DH segment details">
+                <h3>DH parameter table: segment dimensions, offsets &amp; angles</h3>
+                <div class="segment-table-scroll">
+                    <table class="segment-table">
+                        <thead>
+                            <tr>
+                                <th scope="col">Segment / joint</th>
+                                <th scope="col">a (mm)</th>
+                                <th scope="col">d offset (mm)</th>
+                                <th scope="col">α (°)</th>
+                                <th scope="col">θ offset (°)</th>
+                                <th scope="col">Current q (°)</th>
+                                <th scope="col">Preview q (°)</th>
+                            </tr>
+                        </thead>
+                        <tbody id="segment-details-body"></tbody>
+                    </table>
+                </div>
+                <p class="control-hint">Modified DH convention: a is link length, d is link offset, α is fixed twist, θ offset is the model offset, and q is the joint angle (DH θ = q + θ offset).</p>
+            </section>
+            <details class="calculation-details">
+                <summary>Calculation formulas and numeric substitutions</summary>
+                <div class="calculation-details-content" id="calculation-details-content">
+                    <p>Preview a target to see the formulas populated with the current pose and requested values.</p>
+                </div>
+            </details>
+            <p class="control-hint">Enter XYZ offsets from the live tool position. The preview can show over-limit poses with a warning; Cartesian jog still enforces the joint-change limit. Tool orientation may change. Preview only reads motor positions and never commands movement.</p>
+            <form class="target-form" id="target-form">
+                <label for="target-dx">ΔX (mm)<input id="target-dx" type="number" step="any" value="5" required></label>
+                <label for="target-dy">ΔY (mm)<input id="target-dy" type="number" step="any" value="0" required></label>
+                <label for="target-dz">ΔZ (mm)<input id="target-dz" type="number" step="any" value="0" required></label>
+                <button class="visual-button" type="submit">Preview target pose</button>
+            </form>
+            <div class="visual-actions">
+                <p class="target-status" id="target-status" role="status">No target preview.</p>
+                <button class="visual-button secondary" id="clear-target" type="button">Clear target</button>
+            </div>
+        </section>
+
+        <section class="software-stop-panel" aria-label="Software stop controls">
+            <p class="software-stop-warning">Software CAN stop only — not safety-rated, does not isolate motor power, and is not a hardwired emergency stop. No physical E-stop is installed.</p>
+            <p class="pose-status" id="software-stop-status" role="status">{% if software_stop_latched %}Software stop is latched.{% else %}Software stop is clear.{% endif %}</p>
+            <button class="btn btn-stop" type="button" onclick="postAction('/stop')">SOFTWARE STOP (CAN) 🛑</button>
+            <button class="visual-button secondary" type="button" onclick="resetSoftwareStop()">Reset software stop</button>
+        </section>
+    </div>
+    <script type="application/json" id="robot-config">{{ robot_page_config|tojson }}</script>
+    <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+</body>
+</html>
