@@ -3,14 +3,17 @@
 import math
 
 
-# Modified DH values: (alpha, a, d, theta offset), with lengths in millimeters.
+# Craig modified-DH rows in table order:
+# (alpha_i degrees, a_i mm, theta_i offset degrees, d_i mm).
+# For the confirmed incoming-row convention:
+# A_i = Rx(alpha_i) Tx(a_i) Rz(q_i + theta_i_offset) Tz(d_i).
 DH_PARAMETERS = (
-    (0.0, 0.0, 287.87, 0.0),
-    (-90.0, 20.174, 0.0, -90.0),
+    (0.0, 0.0, 0.0, 287.87),
+    (-90.0, 20.174, -90.0, 0.0),
     (0.0, 260.986, 0.0, 0.0),
-    (0.0, 19.219, 260.753, 0.0),
+    (-90.0, 19.219, 0.0, 260.753),  # Changed alpha_4 from 0.0 to -90.0
     (90.0, 0.0, 0.0, 0.0),
-    (-90.0, 0.0, 74.745, 180.0),
+    (-90.0, 0.0, 180.0, 74.745),
 )
 
 
@@ -28,7 +31,7 @@ def forward_kinematics(joint_angles):
 
 
 def forward_kinematics_points(joint_angles):
-    """Return the base and DH-frame XYZ positions for six joint angles in radians."""
+    """Return base and DH-frame XYZ points using Craig modified DH, with radians."""
     if len(joint_angles) != 6:
         raise ValueError("Exactly six joint angles are required")
 
@@ -40,7 +43,7 @@ def forward_kinematics_points(joint_angles):
     ]
     points = [(0.0, 0.0, 0.0)]
 
-    for angle, (alpha_deg, a, d, theta_offset_deg) in zip(
+    for angle, (alpha_deg, a, theta_offset_deg, d) in zip(
         joint_angles, DH_PARAMETERS
     ):
         alpha = math.radians(alpha_deg)
@@ -93,13 +96,15 @@ def inverse_kinematics_xyz(
     current_joint_angles,
     tolerance_mm=0.25,
     max_iterations=100,
-    max_joint_change_degrees=5.0,
+    max_joint_change_degrees=30,
+    enforce_joint_change_limit=True,
 ):
     """Solve XYZ translation using all six joints; tool orientation may change.
 
     The returned tuple contains six angles in radians. Damped least squares
     distributes translation across all joints, subject to a per-joint change
-    limit relative to the starting pose.
+    limit relative to the starting pose. Set enforce_joint_change_limit to
+    False to return an over-limit candidate for preview only.
     """
     if len(target_xyz) != 3 or len(current_joint_angles) != 6:
         raise ValueError("XYZ target and six current joint angles are required")
@@ -128,7 +133,10 @@ def inverse_kinematics_xyz(
                 angles[joint] - starting_angles[joint] for joint in range(6)
             )
             largest_change = max(range(6), key=lambda joint: abs(joint_changes[joint]))
-            if abs(joint_changes[largest_change]) > max_joint_change + 1e-12:
+            if (
+                enforce_joint_change_limit
+                and abs(joint_changes[largest_change]) > max_joint_change + 1e-12
+            ):
                 raise JointMotionLimitError(
                     f"Target requires joint {largest_change + 1} to change by "
                     f"{math.degrees(joint_changes[largest_change]):.2f} degrees; "

@@ -18,7 +18,7 @@ app = Flask(__name__)
 # LOW shows key events, MEDIUM adds actions, and HIGH adds diagnostic values.
 # Sections cover Flask/server, DH/IK calculations, and motors/CAN/gripper.
 # Set any LOG_SECTIONS entry to False to silence that part of the application.
-LOG_DETAIL_LEVEL = "HIGH"
+LOG_DETAIL_LEVEL = "LOW"
 LOG_SECTIONS = {
     "server": True,
     "calculations": True,
@@ -116,11 +116,17 @@ increments = INCREMENT_DEFAULTS.copy()
 JOINT_GEAR_RATIOS = (13.5, 150.0, 150.0, 48.0, 67.82, 67.82)
 # Set each sign to 1 or -1 after verifying motor rotation against DH +.
 MOTOR_DIRECTION_SIGNS = (1, 1, 1, 1, 1, 1)
-# Set these joint angles when motor encoder position is zero; None prevents uncalibrated motion.
-JOINT_ZERO_OFFSETS_DEGREES = (0, 0, 0, 0, 0, 0)
-CARTESIAN_STEP_MM = 5.0
-CARTESIAN_JOINT_SPEED_DEG_PER_SEC = 5.0
-MAX_CARTESIAN_JOINT_CHANGE_DEGREES = 5.0
+# Captured from the encoders when the arm is manually aligned to DH zero.
+# None keeps live-pose and Cartesian controls unavailable until calibration.
+JOINT_ZERO_OFFSETS_DEGREES = None
+CARTESIAN_STEP_DEFAULT_MM = 10
+CARTESIAN_STEP_MIN_MM = 1
+CARTESIAN_STEP_MAX_MM = 200
+cartesian_increments_mm = {
+    axis: CARTESIAN_STEP_DEFAULT_MM for axis in ("x", "y", "z")
+}
+CARTESIAN_JOINT_SPEED_DEG_PER_SEC = 2.0
+MAX_CARTESIAN_JOINT_CHANGE_DEGREES = 60
 cartesian_lock = threading.Lock()
 
 #sudo ip link set can0 down
@@ -192,6 +198,7 @@ HTML_TEMPLATE = """
             gap: 12px;
         }
         .visual-heading { margin-bottom: 10px; }
+        .visual-heading-actions { display: flex; flex-wrap: wrap; gap: 8px; }
         .visual-heading h2 { font-size: 18px; }
         .pose-status, .target-status {
             color: #636366;
@@ -199,6 +206,7 @@ HTML_TEMPLATE = """
             line-height: 1.4;
             margin-top: 6px;
         }
+        .target-status.warning { color: #b42318; font-weight: 700; }
         .pose-status { overflow-wrap: anywhere; white-space: pre-line; }
         .visual-grid {
             display: grid;
@@ -211,6 +219,12 @@ HTML_TEMPLATE = """
             border-radius: 10px;
             padding: 8px;
         }
+        .view-card-heading {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+        }
         .view-card h3 {
             color: #636366;
             font-size: 13px;
@@ -218,6 +232,10 @@ HTML_TEMPLATE = """
             margin: 2px 4px 6px;
         }
         .robot-view { display: block; width: 100%; height: auto; }
+        .rotatable-view { cursor: grab; touch-action: none; }
+        .rotatable-view.is-dragging { cursor: grabbing; }
+        .rotatable-view:focus-visible { outline: 2px solid #007aff; outline-offset: 2px; }
+        .view-reset { flex: none; font-size: 12px; padding: 6px 8px; }
         .view-hint {
             color: #636366;
             font-size: 12px;
@@ -260,6 +278,40 @@ HTML_TEMPLATE = """
             text-align: left;
         }
         .segment-table thead { color: #636366; }
+        .calculation-details {
+            border: 1px solid #e5e5ea;
+            border-radius: 10px;
+            margin-top: 12px;
+        }
+        .calculation-details summary {
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: 600;
+            padding: 10px 12px;
+        }
+        .calculation-details-content {
+            padding: 0 12px 12px;
+        }
+        .calculation-details-content section { margin-top: 12px; }
+        .calculation-details-content h4 {
+            font-size: 13px;
+            margin-bottom: 5px;
+        }
+        .calculation-details-content p {
+            color: #636366;
+            font-size: 12px;
+            line-height: 1.5;
+            margin: 4px 0;
+        }
+        .calculation-details-content pre {
+            background: #f7f7fa;
+            border-radius: 6px;
+            font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+            margin: 5px 0;
+            overflow-x: auto;
+            padding: 8px;
+            white-space: pre;
+        }
         .target-form {
             display: grid;
             grid-template-columns: repeat(3, minmax(75px, 1fr)) auto;
@@ -368,24 +420,33 @@ HTML_TEMPLATE = """
             <div class="visual-heading">
                 <div>
                     <h2>DH Robot Model &amp; Target Point</h2>
-                    <p class="pose-status" id="pose-status" role="status">Reference model, not measured: all six joint angles are 0°. Refresh live pose to show encoder-based joint positions.</p>
+                    <p class="pose-status" id="pose-status" role="status">Reference model, not measured: all six joint angles are 0°. Align the arm to DH zero, then capture encoder offsets; this does not move the motors. Capture again after each app restart.</p>
                 </div>
-                <button class="visual-button secondary" type="button" onclick="loadRobotPose()">Refresh live pose</button>
+                <div class="visual-heading-actions">
+                    <button class="visual-button secondary" type="button" onclick="calibrateZeroPose()">Capture DH zero</button>
+                    <button class="visual-button secondary" type="button" onclick="loadRobotPose()">Refresh live pose</button>
+                </div>
             </div>
             <div class="visual-grid">
                 <div class="view-card"><h3>Top view · X / Y (Z collapsed)</h3><svg class="robot-view" id="view-top" viewBox="0 0 640 420" role="img" aria-label="Top view of the robot; vertical height is hidden"></svg></div>
                 <div class="view-card"><h3>Front view · X / Z</h3><svg class="robot-view" id="view-front" viewBox="0 0 640 420" role="img" aria-label="Front view of the robot"></svg></div>
                 <div class="view-card"><h3>Side view · Y / Z</h3><svg class="robot-view" id="view-side" viewBox="0 0 640 420" role="img" aria-label="Side view of the robot"></svg></div>
-                <div class="view-card"><h3>3D isometric view</h3><svg class="robot-view" id="view-3d" viewBox="0 0 640 420" role="img" aria-label="Isometric view of the robot"></svg></div>
+                <div class="view-card">
+                    <div class="view-card-heading">
+                        <h3>3D isometric view</h3>
+                        <button class="visual-button secondary view-reset" id="reset-3d-view" type="button">Reset view</button>
+                    </div>
+                    <svg class="robot-view rotatable-view" id="view-3d" viewBox="0 0 640 420" role="img" tabindex="0" aria-label="Rotatable 3D view of the robot. Drag to rotate or focus and use the arrow keys."></svg>
+                </div>
             </div>
-            <p class="view-hint">Top view projects away Z, so joints at different heights can overlap. In the zero-angle reference pose, J2 and J3 share X/Y but are 260.986 mm apart in Z. The lines connect DH frame origins; they do not show joint rotation axes. Use the front and side views to see vertical separation.</p>
+            <p class="view-hint">Axis arrows show the positive base-frame directions. Drag the 3D view to rotate it, use arrow keys when it is focused, or select Reset view. Top view projects away Z, so joints at different heights can overlap. In the zero-angle reference pose, J2 and J3 share X/Y but are 260.986 mm apart in Z. The lines join DH frame origins; they are not the physical link surfaces or joint rotation axes. Use the front and side views to see vertical separation.</p>
             <div class="visual-legend" aria-label="Robot pose legend">
                 <span class="legend-item"><span class="legend-swatch legend-current"></span>Current pose</span>
                 <span class="legend-item"><span class="legend-swatch legend-predicted"></span>Predicted pose (not moved)</span>
                 <span class="legend-item"><span class="legend-swatch legend-target"></span>Desired target</span>
             </div>
             <section class="segment-details" aria-label="DH segment details">
-                <h3>Segment dimensions, offsets &amp; angles</h3>
+                <h3>DH parameter table: segment dimensions, offsets &amp; angles</h3>
                 <div class="segment-table-scroll">
                     <table class="segment-table">
                         <thead>
@@ -404,7 +465,13 @@ HTML_TEMPLATE = """
                 </div>
                 <p class="control-hint">Modified DH convention: a is link length, d is link offset, α is fixed twist, θ offset is the model offset, and q is the joint angle (DH θ = q + θ offset).</p>
             </section>
-            <p class="control-hint">Enter XYZ offsets from the live tool position. The preview uses the same inverse-kinematics calculation and 5° joint-change limit as Cartesian jog; tool orientation may change. It only reads motor positions and never commands movement.</p>
+            <details class="calculation-details">
+                <summary>Calculation formulas and numeric substitutions</summary>
+                <div class="calculation-details-content" id="calculation-details-content">
+                    <p>Preview a target to see the formulas populated with the current pose and requested values.</p>
+                </div>
+            </details>
+            <p class="control-hint">Enter XYZ offsets from the live tool position. The preview can show over-limit poses with a warning; Cartesian jog still enforces the joint-change limit. Tool orientation may change. Preview only reads motor positions and never commands movement.</p>
             <form class="target-form" id="target-form">
                 <label for="target-dx">ΔX (mm)<input id="target-dx" type="number" step="any" value="5" required></label>
                 <label for="target-dy">ΔY (mm)<input id="target-dy" type="number" step="any" value="0" required></label>
@@ -472,7 +539,7 @@ HTML_TEMPLATE = """
 
         <!-- Angle 5 -->
         <div class="motor-card">
-            <div class="motor-title">Angle 5 (Motors 5 + 6, same direction)</div>
+            <div class="motor-title">Angle 5 (Motors 5 + 6, opposite directions)</div>
             <div class="btn-group">
                 <button class="btn" onclick="fetch('/rot_clockwise2')">CW 🔄</button>
                 <button class="btn" onclick="fetch('/rot_counter_clockwise2')">CCW 🔄</button>
@@ -485,7 +552,7 @@ HTML_TEMPLATE = """
         
         <!-- Angle 6 -->
         <div class="motor-card">
-            <div class="motor-title">Angle 6 (Motors 5 + 6, opposite directions)</div>
+            <div class="motor-title">Angle 6 (Motors 5 + 6, same direction)</div>
             <div class="btn-group">
                 <button class="btn" onclick="fetch('/rot_clockwise3')">CW 🔄</button>
                 <button class="btn" onclick="fetch('/rot_counter_clockwise3')">CCW 🔄</button>
@@ -510,31 +577,37 @@ HTML_TEMPLATE = """
         </div>
 
         </section>
-        <section class="control-column" aria-label="Cartesian X, Y, and Z jog controls">
+         <section class="control-column" aria-label="Cartesian X, Y, and Z jog controls">
             <div class="motor-card">
                 <div class="motor-title">Cartesian Tool Jog (X, Y, Z)</div>
-                <p class="control-hint">Each press moves the tool 5 mm in the arm base X, Y, or Z direction. The wrist may rotate to share the movement. A jog is rejected if any joint would move more than 5°. Configure motor direction signs and DH zero offsets before enabling motion.</p>
+                <p class="control-hint">Choose an independent 1–200 mm increment for each axis. The wrist may rotate to share the movement. A jog is rejected if it is unreachable or any joint would move more than 30°. Capture the DH zero and verify motor direction signs before moving.</p>
             </div>
             <div class="motor-card">
                 <div class="motor-title">Tool X</div>
                 <div class="btn-group">
-                    <button class="btn" onclick="jogCartesian('x', 1)">X + (5 mm)</button>
-                    <button class="btn" onclick="jogCartesian('x', -1)">X − (5 mm)</button>
+                    <button class="btn" onclick="jogCartesian('x', 1)">X + (<span id="cartesian-step-plus-x">{{ cartesian_increments_mm['x'] }}</span> mm)</button>
+                    <button class="btn" onclick="jogCartesian('x', -1)">X − (<span id="cartesian-step-minus-x">{{ cartesian_increments_mm['x'] }}</span> mm)</button>
                 </div>
+                <label class="increment-control" for="cartesian-step-x"><span>Increment</span><output id="cartesian-step-value-x">{{ cartesian_increments_mm['x'] }} mm</output></label>
+                <input class="increment-slider" id="cartesian-step-x" type="range" min="{{ cartesian_step_min_mm }}" max="{{ cartesian_step_max_mm }}" step="1" value="{{ cartesian_increments_mm['x'] }}" aria-label="Tool X increment per press in millimeters" oninput="updateCartesianStepLabel('x', this.value)" onchange="setCartesianIncrement('x', this.value)">
             </div>
             <div class="motor-card">
                 <div class="motor-title">Tool Y</div>
                 <div class="btn-group">
-                    <button class="btn" onclick="jogCartesian('y', 1)">Y + (5 mm)</button>
-                    <button class="btn" onclick="jogCartesian('y', -1)">Y − (5 mm)</button>
+                    <button class="btn" onclick="jogCartesian('y', 1)">Y + (<span id="cartesian-step-plus-y">{{ cartesian_increments_mm['y'] }}</span> mm)</button>
+                    <button class="btn" onclick="jogCartesian('y', -1)">Y − (<span id="cartesian-step-minus-y">{{ cartesian_increments_mm['y'] }}</span> mm)</button>
                 </div>
+                <label class="increment-control" for="cartesian-step-y"><span>Increment</span><output id="cartesian-step-value-y">{{ cartesian_increments_mm['y'] }} mm</output></label>
+                <input class="increment-slider" id="cartesian-step-y" type="range" min="{{ cartesian_step_min_mm }}" max="{{ cartesian_step_max_mm }}" step="1" value="{{ cartesian_increments_mm['y'] }}" aria-label="Tool Y increment per press in millimeters" oninput="updateCartesianStepLabel('y', this.value)" onchange="setCartesianIncrement('y', this.value)">
             </div>
             <div class="motor-card">
                 <div class="motor-title">Tool Z</div>
                 <div class="btn-group">
-                    <button class="btn" onclick="jogCartesian('z', 1)">Z + (5 mm)</button>
-                    <button class="btn" onclick="jogCartesian('z', -1)">Z − (5 mm)</button>
+                    <button class="btn" onclick="jogCartesian('z', 1)">Z + (<span id="cartesian-step-plus-z">{{ cartesian_increments_mm['z'] }}</span> mm)</button>
+                    <button class="btn" onclick="jogCartesian('z', -1)">Z − (<span id="cartesian-step-minus-z">{{ cartesian_increments_mm['z'] }}</span> mm)</button>
                 </div>
+                <label class="increment-control" for="cartesian-step-z"><span>Increment</span><output id="cartesian-step-value-z">{{ cartesian_increments_mm['z'] }} mm</output></label>
+                <input class="increment-slider" id="cartesian-step-z" type="range" min="{{ cartesian_step_min_mm }}" max="{{ cartesian_step_max_mm }}" step="1" value="{{ cartesian_increments_mm['z'] }}" aria-label="Tool Z increment per press in millimeters" oninput="updateCartesianStepLabel('z', this.value)" onchange="setCartesianIncrement('z', this.value)">
             </div>
         </section>
         </div>
@@ -569,13 +642,35 @@ HTML_TEMPLATE = """
                 .catch(error => alert('Unable to update increment: ' + error.message));
         }
         function jogCartesian(axis, direction) {
-            fetch('/cartesian-jog?axis=' + axis + '&direction=' + direction, { method: 'POST' })
+            const step = document.getElementById('cartesian-step-' + axis).value;
+            const query = new URLSearchParams({
+                axis,
+                direction: String(direction),
+                step_mm: step
+            });
+            fetch('/cartesian-jog?' + query, { method: 'POST' })
                 .then(async response => {
                     if (!response.ok) {
                         throw new Error(await response.text());
                     }
                 })
                 .catch(error => alert('Unable to jog Cartesian axis: ' + error.message));
+        }
+        function updateCartesianStepLabel(axis, value) {
+            document.getElementById('cartesian-step-value-' + axis).value =
+                value + ' mm';
+            document.getElementById('cartesian-step-plus-' + axis).textContent = value;
+            document.getElementById('cartesian-step-minus-' + axis).textContent = value;
+        }
+        function setCartesianIncrement(axis, value) {
+            const query = new URLSearchParams({ axis, value });
+            fetch('/cartesian-increment?' + query, { method: 'POST' })
+                .then(async response => {
+                    if (!response.ok) {
+                        throw new Error(await response.text());
+                    }
+                })
+                .catch(error => alert('Unable to update Cartesian increment: ' + error.message));
         }
 
         let armPoints = {{ reference_points|tojson }};
@@ -584,13 +679,59 @@ HTML_TEMPLATE = """
         const dhParameters = {{ dh_parameters|tojson }};
         let currentJointDegrees = Array(6).fill(0);
         let predictedJointDegrees = null;
-        const robotViews = [
-            { id: 'view-top', project: ([x, y]) => [x, y], axes: 'X / Y' },
-            { id: 'view-front', project: ([x, , z]) => [x, z], axes: 'X / Z' },
-            { id: 'view-side', project: ([, y, z]) => [y, z], axes: 'Y / Z' },
-            { id: 'view-3d', project: ([x, y, z]) => [(x - y) * 0.707, z - (x + y) * 0.408], axes: 'isometric' }
-        ];
+        const defaultCamera = {
+            azimuth: Math.PI / 4,
+            elevation: Math.atan(1 / Math.sqrt(2))
+        };
+        const camera = { ...defaultCamera };
 
+        function projectIsometric([x, y, z]) {
+            const cosAzimuth = Math.cos(camera.azimuth);
+            const sinAzimuth = Math.sin(camera.azimuth);
+            const rotatedX = cosAzimuth * x - sinAzimuth * y;
+            const rotatedY = sinAzimuth * x + cosAzimuth * y;
+            return [
+                rotatedX,
+                Math.cos(camera.elevation) * z
+                    - Math.sin(camera.elevation) * rotatedY
+            ];
+        }
+
+        function projectAxisDirection(axis, vector) {
+            const [x, y] = projectIsometric(vector);
+            return { axis, x, y };
+        }
+
+        const robotViews = [
+            {
+                id: 'view-top',
+                project: ([x, y]) => [x, y],
+                axes: 'X / Y',
+                directions: [{ axis: 'X', x: 1, y: 0 }, { axis: 'Y', x: 0, y: 1 }]
+            },
+            {
+                id: 'view-front',
+                project: ([x, , z]) => [x, z],
+                axes: 'X / Z',
+                directions: [{ axis: 'X', x: 1, y: 0 }, { axis: 'Z', x: 0, y: 1 }]
+            },
+            {
+                id: 'view-side',
+                project: ([, y, z]) => [y, z],
+                axes: 'Y / Z',
+                directions: [{ axis: 'Y', x: 1, y: 0 }, { axis: 'Z', x: 0, y: 1 }]
+            },
+            {
+                id: 'view-3d',
+                project: projectIsometric,
+                axes: 'isometric',
+                directions: () => [
+                    projectAxisDirection('X', [1, 0, 0]),
+                    projectAxisDirection('Y', [0, 1, 0]),
+                    projectAxisDirection('Z', [0, 0, 1])
+                ]
+            }
+        ];
         function formatLivePoseStatus(xyz, jointDegrees) {
             const joints = jointDegrees
                 .map((angle, index) => `J${index + 1} ${angle.toFixed(1)}°`)
@@ -600,7 +741,7 @@ HTML_TEMPLATE = """
 
         function renderSegmentDetails() {
             document.getElementById('segment-details-body').innerHTML =
-                dhParameters.map(([alpha, a, d, thetaOffset], index) => {
+                dhParameters.map(([alpha, a, thetaOffset, d], index) => {
                     const predicted = predictedJointDegrees
                         ? predictedJointDegrees[index].toFixed(1)
                         : '—';
@@ -614,6 +755,106 @@ HTML_TEMPLATE = """
                         <td>${predicted}</td>
                     </tr>`;
                 }).join('');
+        }
+
+        function renderCalculationDetails(result, offset) {
+            const content = document.getElementById('calculation-details-content');
+            if (!result) {
+                content.innerHTML =
+                    '<p>Preview a target to see the formulas populated with the current pose and requested values.</p>';
+                return;
+            }
+
+            const format = value => value.toFixed(2);
+            const vector = values => `(${values.map(format).join(', ')})`;
+            const jointChanges = result.joint_delta_degrees;
+            const motorChanges = result.motor_rotation_changes;
+            const motorLines = [
+                ...jointChanges.slice(0, 4).map((delta, index) =>
+                    `M${index + 1}: ΔM${index + 1} = s${index + 1} × G${index + 1} × Δq${index + 1} = (${result.motor_direction_signs[index]}) × (${format(result.joint_gear_ratios[index])}) × (${format(delta)}°) = ${format(motorChanges[index])}°`
+                ),
+                `M5: ΔM5 = s5 × G5 × (Δq5 + Δq6) = (${result.motor_direction_signs[4]}) × (${format(result.joint_gear_ratios[4])}) × (${format(jointChanges[4])}° + ${format(jointChanges[5])}°) = ${format(motorChanges[4])}°`,
+                `M6: ΔM6 = s6 × G6 × (Δq6 − Δq5) = (${result.motor_direction_signs[5]}) × (${format(result.joint_gear_ratios[5])}) × (${format(jointChanges[5])}° − ${format(jointChanges[4])}°) = ${format(motorChanges[5])}°`
+            ].join('\\n');
+            const dhMatrices = dhParameters.map(
+                ([alphaDegrees, a, thetaOffset, d], index) => {
+                    const thetaDegrees =
+                        result.predicted_joint_degrees[index] + thetaOffset;
+                    const alpha = alphaDegrees * Math.PI / 180;
+                    const theta = thetaDegrees * Math.PI / 180;
+                    const ca = Math.cos(alpha), sa = Math.sin(alpha);
+                    const ct = Math.cos(theta), st = Math.sin(theta);
+                    const matrix = [
+                        [ct, -st, 0, a],
+                        [st * ca, ct * ca, -sa, -d * sa],
+                        [st * sa, ct * sa, ca, d * ca],
+                        [0, 0, 0, 1]
+                    ];
+                    const matrixText = matrix
+                        .map(row => `[ ${row.map(format).join(', ')} ]`)
+                        .join('\\n');
+                    return `<section>
+                        <h4>Link ${index + 1} / J${index + 1}: substituted DH transform</h4>
+                        <p>α = ${format(alphaDegrees)}°, a = ${format(a)} mm, d = ${format(d)} mm; θ = q + θ offset = ${format(result.predicted_joint_degrees[index])}° + ${format(thetaOffset)}° = ${format(thetaDegrees)}°.</p>
+                        <pre>T${index + 1} =\n${matrixText}</pre>
+                    </section>`;
+                }
+            ).join('');
+
+            content.innerHTML = `
+                <section>
+                    <h4>1. Cartesian target</h4>
+                    <p>Formula: p<sub>target</sub> = p<sub>current</sub> + (ΔX, ΔY, ΔZ).</p>
+                    <pre>${vector(result.target_xyz)} mm = ${vector(result.current_xyz)} mm + ${vector(offset)} mm</pre>
+                </section>
+                <section>
+                    <h4>2. Inverse kinematics and joint changes</h4>
+                    <p>Formula: q<sub>preview</sub> = IK<sub>XYZ</sub>(p<sub>target</sub>, q<sub>current</sub>); Δq = q<sub>preview</sub> − q<sub>current</sub>. The solver uses damped least squares: Δq<sub>k</sub> = J<sup>T</sup>(JJ<sup>T</sup> + λ<sup>2</sup>I)<sup>−1</sup>(p<sub>target</sub> − FK(q<sub>k</sub>)), iterated to 0.25 mm tolerance (λ = 0.05) with an 8° maximum step. Tool orientation is not constrained.</p>
+                    <pre>q current (J1–J6) = ${vector(result.current_joint_degrees)}°
+IK_XYZ(${vector(result.target_xyz)} mm, q current) = q preview ${vector(result.predicted_joint_degrees)}°
+Δq = q preview − q current = ${vector(jointChanges)}°</pre>
+                </section>
+                <section>
+                    <h4>3. Modified DH transforms for the preview pose</h4>
+                    <p>Craig modified-DH order for each incoming table row: T<sub>i−1,i</sub> = R<sub>x</sub>(α<sub>i</sub>) T<sub>x</sub>(a<sub>i</sub>) R<sub>z</sub>(q<sub>i</sub> + θ offset<sub>i</sub>) T<sub>z</sub>(d<sub>i</sub>). Thus θ<sub>i</sub> = q<sub>i</sub> + θ offset<sub>i</sub>, and T<sub>0→6</sub> = T<sub>0,1</sub> × … × T<sub>5,6</sub>; the tool position is the translation column of T<sub>0→6</sub>.</p>
+                    <pre>T(α,a,d,θ) =
+[ cosθ       −sinθ       0       a       ]
+[ cosα·sinθ   cosα·cosθ  −sinα  −d·sinα ]
+[ sinα·sinθ   sinα·cosθ   cosα   d·cosα ]
+[ 0            0           0      1       ]</pre>
+                    ${dhMatrices}
+                    <p>Resulting tool XYZ = ${vector(result.target_xyz)} mm.</p>
+                </section>
+                <section>
+                    <h4>4. Motor shaft rotations</h4>
+                    <p>For M1–M4: ΔM<sub>i</sub> = s<sub>i</sub>G<sub>i</sub>Δq<sub>i</sub>. For the differential wrist: ΔM5 = s5G5(Δq5 + Δq6); ΔM6 = s6G6(Δq6 − Δq5). Zero offsets cancel in the deltas. Results are motor-shaft degrees, not encoder ticks.</p>
+                    <pre>${motorLines}</pre>
+                </section>
+            `;
+        }
+
+        function renderAxisDirections(view) {
+            const originX = 570, originY = 96, arrowLength = 34;
+            const axisColors = { X: '#ff3b30', Y: '#34a853', Z: '#007aff' };
+            let drawing = '<g aria-label="Positive base-frame axis directions"><rect x="520" y="42" width="112" height="108" rx="8" fill="#ffffff" fill-opacity="0.94" stroke="#e5e5ea"/>';
+            const directions = typeof view.directions === 'function'
+                ? view.directions()
+                : view.directions;
+            directions.forEach(({ axis, x, y }) => {
+                const screenX = x, screenY = -y;
+                const magnitude = Math.hypot(screenX, screenY);
+                const unitX = screenX / magnitude, unitY = screenY / magnitude;
+                const endX = originX + unitX * arrowLength;
+                const endY = originY + unitY * arrowLength;
+                const baseX = endX - unitX * 7, baseY = endY - unitY * 7;
+                const perpendicularX = -unitY * 4, perpendicularY = unitX * 4;
+                const labelAnchor = unitX < -0.25 ? 'end' : unitX > 0.25 ? 'start' : 'middle';
+                drawing += `<line x1="${originX}" y1="${originY}" x2="${endX}" y2="${endY}" stroke="${axisColors[axis]}" stroke-width="3"/>`;
+                drawing += `<polygon points="${endX},${endY} ${baseX + perpendicularX},${baseY + perpendicularY} ${baseX - perpendicularX},${baseY - perpendicularY}" fill="${axisColors[axis]}"/>`;
+                drawing += `<text x="${endX + unitX * 9}" y="${endY + unitY * 9}" fill="${axisColors[axis]}" font-size="13" font-weight="700" text-anchor="${labelAnchor}" dominant-baseline="middle">+${axis}</text>`;
+            });
+            drawing += `<circle cx="${originX}" cy="${originY}" r="3" fill="#1c1c1e"/></g>`;
+            return drawing;
         }
 
         function renderRobotViews() {
@@ -679,10 +920,89 @@ HTML_TEMPLATE = """
                     drawing += `<circle cx="${target[0]}" cy="${target[1]}" r="10" fill="#ff3b30" stroke="#ffffff" stroke-width="3"/>`;
                     drawing += `<path d="M ${target[0] - 15} ${target[1]} H ${target[0] + 15} M ${target[0]} ${target[1] - 15} V ${target[1] + 15}" stroke="#ff3b30" stroke-width="2"/>`;
                 }
+                drawing += renderAxisDirections(view);
                 drawing += `<text x="14" y="402" fill="#636366" font-size="13">${view.axes} · mm</text>`;
                 svg.innerHTML = drawing;
             });
         }
+
+        const rotatableView = document.getElementById('view-3d');
+        let orbitDrag = null;
+        const minimumElevation = 0.08;
+        const maximumElevation = Math.PI / 2 - minimumElevation;
+        const radiansPerPixel = 0.01;
+
+        rotatableView.addEventListener('pointerdown', event => {
+            if (event.pointerType === 'mouse' && event.button !== 0) {
+                return;
+            }
+            orbitDrag = {
+                pointerId: event.pointerId,
+                x: event.clientX,
+                y: event.clientY
+            };
+            rotatableView.setPointerCapture(event.pointerId);
+            rotatableView.classList.add('is-dragging');
+            event.preventDefault();
+        });
+
+        rotatableView.addEventListener('pointermove', event => {
+            if (!orbitDrag || event.pointerId !== orbitDrag.pointerId) {
+                return;
+            }
+            const deltaX = event.clientX - orbitDrag.x;
+            const deltaY = event.clientY - orbitDrag.y;
+            orbitDrag.x = event.clientX;
+            orbitDrag.y = event.clientY;
+            camera.azimuth += deltaX * radiansPerPixel;
+            camera.elevation = Math.max(
+                minimumElevation,
+                Math.min(
+                    maximumElevation,
+                    camera.elevation + deltaY * radiansPerPixel
+                )
+            );
+            renderRobotViews();
+        });
+
+        function finishOrbitDrag(event) {
+            if (!orbitDrag || event.pointerId !== orbitDrag.pointerId) {
+                return;
+            }
+            orbitDrag = null;
+            rotatableView.classList.remove('is-dragging');
+        }
+
+        rotatableView.addEventListener('pointerup', finishOrbitDrag);
+        rotatableView.addEventListener('pointercancel', finishOrbitDrag);
+        rotatableView.addEventListener('keydown', event => {
+            const rotationStep = Math.PI / 24;
+            if (event.key === 'ArrowLeft') {
+                camera.azimuth -= rotationStep;
+            } else if (event.key === 'ArrowRight') {
+                camera.azimuth += rotationStep;
+            } else if (event.key === 'ArrowUp') {
+                camera.elevation = Math.min(
+                    maximumElevation,
+                    camera.elevation + rotationStep
+                );
+            } else if (event.key === 'ArrowDown') {
+                camera.elevation = Math.max(
+                    minimumElevation,
+                    camera.elevation - rotationStep
+                );
+            } else {
+                return;
+            }
+            event.preventDefault();
+            renderRobotViews();
+        });
+        document.getElementById('reset-3d-view').addEventListener('click', () => {
+            camera.azimuth = defaultCamera.azimuth;
+            camera.elevation = defaultCamera.elevation;
+            renderRobotViews();
+            rotatableView.focus();
+        });
 
         async function loadRobotPose() {
             const status = document.getElementById('pose-status');
@@ -690,7 +1010,10 @@ HTML_TEMPLATE = """
             predictedArmPoints = null;
             predictedJointDegrees = null;
             targetPoint = null;
-            document.getElementById('target-status').textContent = 'No target preview.';
+            const targetStatus = document.getElementById('target-status');
+            targetStatus.classList.remove('warning');
+            targetStatus.textContent = 'No target preview.';
+            renderCalculationDetails(null);
             renderSegmentDetails();
             renderRobotViews();
             try {
@@ -714,19 +1037,54 @@ HTML_TEMPLATE = """
             }
         }
 
+        async function calibrateZeroPose() {
+            if (!window.confirm(
+                'First align all joints to the DH zero reference pose. This action only reads encoder positions; it will not move the motors. Capture this pose as zero?'
+            )) {
+                return;
+            }
+            const status = document.getElementById('pose-status');
+            status.textContent = 'Capturing DH zero from encoder readings; motors will not move…';
+            try {
+                const response = await fetch('/calibrate-zero', { method: 'POST' });
+                const result = await response.json();
+                if (!response.ok) {
+                    throw new Error(result.error || 'Unable to capture DH zero');
+                }
+                armPoints = result.points;
+                currentJointDegrees = result.joint_degrees;
+                predictedArmPoints = null;
+                predictedJointDegrees = null;
+                targetPoint = null;
+                document.getElementById('target-status').textContent =
+                    'No target preview.';
+                document.getElementById('target-status').classList.remove('warning');
+                renderCalculationDetails(null);
+                renderSegmentDetails();
+                status.textContent =
+                    `DH zero captured for this run; no motors moved. ${formatLivePoseStatus(result.xyz, result.joint_degrees)}`;
+                renderRobotViews();
+            } catch (error) {
+                status.textContent = `Unable to capture DH zero: ${error.message}`;
+            }
+        }
+
         document.getElementById('target-form').addEventListener('submit', async event => {
             event.preventDefault();
+            const targetStatus = document.getElementById('target-status');
+            targetStatus.classList.remove('warning');
             const offset = ['dx', 'dy', 'dz'].map(axis => Number(document.getElementById('target-' + axis).value));
             if (!offset.every(Number.isFinite)) {
-                document.getElementById('target-status').textContent = 'Enter finite offsets for ΔX, ΔY, and ΔZ.';
+                targetStatus.textContent = 'Enter finite offsets for ΔX, ΔY, and ΔZ.';
                 return;
             }
             predictedArmPoints = null;
             predictedJointDegrees = null;
             targetPoint = null;
+            renderCalculationDetails(null);
             renderSegmentDetails();
             renderRobotViews();
-            document.getElementById('target-status').textContent = 'Calculating predicted arm pose…';
+            targetStatus.textContent = 'Calculating predicted arm pose…';
             const query = new URLSearchParams({
                 dx: String(offset[0]),
                 dy: String(offset[1]),
@@ -743,6 +1101,7 @@ HTML_TEMPLATE = """
                 targetPoint = result.target_xyz;
                 currentJointDegrees = result.current_joint_degrees;
                 predictedJointDegrees = result.predicted_joint_degrees;
+                renderCalculationDetails(result, offset);
                 renderSegmentDetails();
                 document.getElementById('pose-status').textContent =
                     formatLivePoseStatus(
@@ -751,16 +1110,33 @@ HTML_TEMPLATE = """
                     );
                 const targetText = result.target_xyz.map(value => value.toFixed(1)).join(', ');
                 const jointChanges = result.joint_delta_degrees.map(value => value.toFixed(1)).join(', ');
-                document.getElementById('target-status').textContent =
-                    `Predicted target XYZ (${targetText}) mm; joint changes (${jointChanges})°. Preview only: no motors moved.`;
+                const motorRotations = result.motor_rotation_changes
+                    .map((degrees, index) => `M${index + 1} ${degrees.toFixed(1)}°`)
+                    .join(', ');
+                const previewSummary =
+                    `Predicted target XYZ (${targetText}) mm; joint Δ° (J1–J6): (${jointChanges}); motor-shaft Δ°: ${motorRotations}. M5/M6 form the differential wrist pair. Preview only; no motors moved.`;
+                const violations = result.joint_limit_violations || [];
+                if (violations.length) {
+                    const details = violations
+                        .map(({ joint, delta_degrees, limit_degrees }) =>
+                            `J${joint} ${delta_degrees.toFixed(2)}° (limit ±${limit_degrees.toFixed(2)}°)`
+                        )
+                        .join('; ');
+                    targetStatus.classList.add('warning');
+                    targetStatus.textContent =
+                        `WARNING — over joint limit: ${details}. ${previewSummary}`;
+                } else {
+                    targetStatus.textContent = previewSummary;
+                }
                 renderRobotViews();
             } catch (error) {
                 predictedArmPoints = null;
                 predictedJointDegrees = null;
                 targetPoint = null;
+                renderCalculationDetails(null);
                 renderSegmentDetails();
-                document.getElementById('target-status').textContent =
-                    `Unable to preview target: ${error.message}`;
+                targetStatus.classList.remove('warning');
+                targetStatus.textContent = `Unable to preview target: ${error.message}`;
                 renderRobotViews();
             }
         });
@@ -769,7 +1145,10 @@ HTML_TEMPLATE = """
             predictedArmPoints = null;
             predictedJointDegrees = null;
             targetPoint = null;
-            document.getElementById('target-status').textContent = 'No target preview.';
+            renderCalculationDetails(null);
+            const targetStatus = document.getElementById('target-status');
+            targetStatus.classList.remove('warning');
+            targetStatus.textContent = 'No target preview.';
             renderSegmentDetails();
             renderRobotViews();
         });
@@ -882,6 +1261,9 @@ def index():
         HTML_TEMPLATE,
         speed_percent=speed_percent,
         increments=increments,
+        cartesian_step_min_mm=CARTESIAN_STEP_MIN_MM,
+        cartesian_step_max_mm=CARTESIAN_STEP_MAX_MM,
+        cartesian_increments_mm=cartesian_increments_mm,
         reference_points=forward_kinematics_points((0.0,) * 6),
         dh_parameters=DH_PARAMETERS,
     )
@@ -961,7 +1343,7 @@ def robot_state():
             severity=logging.WARNING,
         )
         return jsonify(
-            error="Calibrate MOTOR_DIRECTION_SIGNS and JOINT_ZERO_OFFSETS_DEGREES to display the live pose"
+            error="Align the arm to DH zero and use Capture DH zero before displaying the live pose"
         ), 409
 
     with cartesian_lock:
@@ -995,19 +1377,24 @@ def robot_state():
             return jsonify(error=f"Unable to read live robot pose: {error}"), 500
 
 
-def joint_angles_from_motor_positions(motor_positions):
+def joint_angles_from_motor_positions(motor_positions, zero_offsets_degrees=None):
     if len(motor_positions) != 6:
         raise ValueError("Exactly six motor positions are required")
     if any(sign not in (-1, 1) for sign in MOTOR_DIRECTION_SIGNS):
         raise ValueError(
             "Set MOTOR_DIRECTION_SIGNS to 1 or -1 for each motor after calibration"
         )
+    zero_offsets = (
+        JOINT_ZERO_OFFSETS_DEGREES
+        if zero_offsets_degrees is None
+        else zero_offsets_degrees
+    )
     if (
-        JOINT_ZERO_OFFSETS_DEGREES is None
-        or len(JOINT_ZERO_OFFSETS_DEGREES) != 6
+        zero_offsets is None
+        or len(zero_offsets) != 6
     ):
         raise ValueError(
-            "Set JOINT_ZERO_OFFSETS_DEGREES for the six joints after DH zero calibration"
+            "Capture the six joint offsets with the arm aligned to DH zero"
         )
 
     signed_motor_angles = [
@@ -1017,14 +1404,14 @@ def joint_angles_from_motor_positions(motor_positions):
         )
     ]
     joint_angles = (
-        signed_motor_angles[0] + JOINT_ZERO_OFFSETS_DEGREES[0],
-        signed_motor_angles[1] + JOINT_ZERO_OFFSETS_DEGREES[1],
-        signed_motor_angles[2] + JOINT_ZERO_OFFSETS_DEGREES[2],
-        signed_motor_angles[3] + JOINT_ZERO_OFFSETS_DEGREES[3],
-        (signed_motor_angles[4] + signed_motor_angles[5]) / 2.0
-        + JOINT_ZERO_OFFSETS_DEGREES[4],
+        signed_motor_angles[0] + zero_offsets[0],
+        signed_motor_angles[1] + zero_offsets[1],
+        signed_motor_angles[2] + zero_offsets[2],
+        signed_motor_angles[3] + zero_offsets[3],
         (signed_motor_angles[4] - signed_motor_angles[5]) / 2.0
-        + JOINT_ZERO_OFFSETS_DEGREES[5],
+        + zero_offsets[4],
+        (signed_motor_angles[4] + signed_motor_angles[5]) / 2.0
+        + zero_offsets[5],
     )
     log_event(
         "motor",
@@ -1033,6 +1420,53 @@ def joint_angles_from_motor_positions(motor_positions):
         f"joint angles={tuple(round(value, 2) for value in joint_angles)} deg",
     )
     return joint_angles
+
+
+@app.route('/calibrate-zero', methods=['POST'])
+def calibrate_zero_pose():
+    global JOINT_ZERO_OFFSETS_DEGREES
+    motors = (motor1, motor2, motor3, motor4, motor5, motor6)
+    if any(motor is None for motor in motors) or motor_loop is None:
+        return jsonify(error="Arm motors are not initialized"), 409
+    if any(sign not in (-1, 1) for sign in MOTOR_DIRECTION_SIGNS):
+        return jsonify(error="Motor direction signs must be calibrated first"), 409
+
+    with cartesian_lock:
+        try:
+            future_positions = asyncio.run_coroutine_threadsafe(
+                read_cartesian_motor_positions(),
+                motor_loop,
+            )
+            motor_positions = future_positions.result()
+            uncalibrated_angles = joint_angles_from_motor_positions(
+                motor_positions,
+                zero_offsets_degrees=(0.0,) * 6,
+            )
+            JOINT_ZERO_OFFSETS_DEGREES = tuple(
+                -angle for angle in uncalibrated_angles
+            )
+            joint_degrees = joint_angles_from_motor_positions(motor_positions)
+            joint_radians = tuple(math.radians(angle) for angle in joint_degrees)
+            points = forward_kinematics_points(joint_radians)
+            log_event(
+                "calculations",
+                "LOW",
+                f"Captured DH zero offsets={tuple(round(value, 3) for value in JOINT_ZERO_OFFSETS_DEGREES)} degrees",
+            )
+            return jsonify(
+                zero_offsets_degrees=JOINT_ZERO_OFFSETS_DEGREES,
+                joint_degrees=joint_degrees,
+                points=points,
+                xyz=points[-1],
+            )
+        except Exception as error:
+            log_event(
+                "motor",
+                "LOW",
+                f"Unable to capture DH zero pose: {error}",
+                severity=logging.ERROR,
+            )
+            return jsonify(error=f"Unable to capture DH zero pose: {error}"), 500
 
 
 def motor_positions_for_joint_angles(joint_angles):
@@ -1056,7 +1490,7 @@ def motor_positions_for_joint_angles(joint_angles):
         (relative_angles[4] + relative_angles[5])
         * MOTOR_DIRECTION_SIGNS[4]
         * JOINT_GEAR_RATIOS[4],
-        (relative_angles[4] - relative_angles[5])
+        (relative_angles[5] - relative_angles[4])
         * MOTOR_DIRECTION_SIGNS[5]
         * JOINT_GEAR_RATIOS[5],
     )
@@ -1069,11 +1503,17 @@ def motor_positions_for_joint_angles(joint_angles):
     return motor_positions
 
 
-def calculate_cartesian_target(current_joint_radians, target_xyz):
+def calculate_cartesian_target(
+    current_joint_radians,
+    target_xyz,
+    *,
+    enforce_joint_change_limit=True,
+):
     target_joint_radians = inverse_kinematics_xyz(
         target_xyz,
         current_joint_radians,
         max_joint_change_degrees=MAX_CARTESIAN_JOINT_CHANGE_DEGREES,
+        enforce_joint_change_limit=enforce_joint_change_limit,
     )
     target_joint_degrees = tuple(
         math.degrees(angle) for angle in target_joint_radians
@@ -1136,7 +1576,7 @@ def cartesian_preview():
             severity=logging.WARNING,
         )
         return jsonify(
-            error="Calibrate MOTOR_DIRECTION_SIGNS and JOINT_ZERO_OFFSETS_DEGREES before previewing"
+            error="Align the arm to DH zero and use Capture DH zero before previewing"
         ), 409
 
     log_event(
@@ -1159,9 +1599,14 @@ def cartesian_preview():
             target_xyz = tuple(
                 current_xyz[axis] + offset[axis] for axis in range(3)
             )
-            target_joint_radians, _, predicted_points = calculate_cartesian_target(
+            (
+                target_joint_radians,
+                target_motor_positions,
+                predicted_points,
+            ) = calculate_cartesian_target(
                 current_joint_radians,
                 target_xyz,
+                enforce_joint_change_limit=False,
             )
             target_joint_degrees = tuple(
                 math.degrees(angle) for angle in target_joint_radians
@@ -1170,12 +1615,38 @@ def cartesian_preview():
                 target - current
                 for target, current in zip(target_joint_degrees, joint_degrees)
             )
+            motor_rotation_changes = tuple(
+                target - current
+                for target, current in zip(target_motor_positions, motor_positions)
+            )
+            joint_limit_violations = [
+                {
+                    "joint": index + 1,
+                    "delta_degrees": delta,
+                    "limit_degrees": MAX_CARTESIAN_JOINT_CHANGE_DEGREES,
+                }
+                for index, delta in enumerate(joint_delta_degrees)
+                if abs(delta) > MAX_CARTESIAN_JOINT_CHANGE_DEGREES + 1e-9
+            ]
+            if joint_limit_violations:
+                details = "; ".join(
+                    f"J{violation['joint']} {violation['delta_degrees']:.2f}° "
+                    f"(limit ±{violation['limit_degrees']:.2f}°)"
+                    for violation in joint_limit_violations
+                )
+                log_event(
+                    "calculations",
+                    "LOW",
+                    f"Cartesian preview exceeds joint motion limit: {details}",
+                    severity=logging.WARNING,
+                )
             log_event(
                 "calculations",
                 "HIGH",
                 f"Preview current XYZ={tuple(round(value, 2) for value in current_xyz)} mm; "
                 f"target XYZ={tuple(round(value, 2) for value in target_xyz)} mm; "
-                f"joint changes={tuple(round(value, 2) for value in joint_delta_degrees)} deg",
+                f"joint changes={tuple(round(value, 2) for value in joint_delta_degrees)} deg; "
+                f"motor shaft changes={tuple(round(value, 2) for value in motor_rotation_changes)} deg",
             )
             return jsonify(
                 current_points=forward_kinematics_points(current_joint_radians),
@@ -1185,6 +1656,10 @@ def cartesian_preview():
                 predicted_joint_degrees=target_joint_degrees,
                 target_xyz=target_xyz,
                 joint_delta_degrees=joint_delta_degrees,
+                motor_rotation_changes=motor_rotation_changes,
+                motor_direction_signs=MOTOR_DIRECTION_SIGNS,
+                joint_gear_ratios=JOINT_GEAR_RATIOS,
+                joint_limit_violations=joint_limit_violations,
             )
         except ValueError as error:
             log_event(
@@ -1204,6 +1679,28 @@ def cartesian_preview():
             return jsonify(error=f"Unable to calculate preview: {error}"), 500
 
 
+def parse_cartesian_step_mm(value):
+    try:
+        step_mm = int(value)
+    except (TypeError, ValueError):
+        return None
+    if not CARTESIAN_STEP_MIN_MM <= step_mm <= CARTESIAN_STEP_MAX_MM:
+        return None
+    return step_mm
+
+
+@app.route('/cartesian-increment', methods=['POST'])
+def set_cartesian_increment():
+    axis = request.args.get('axis')
+    if axis not in cartesian_increments_mm:
+        return "Invalid Cartesian axis", 400
+    step_mm = parse_cartesian_step_mm(request.args.get('value'))
+    if step_mm is None:
+        return "Cartesian step must be a whole number from 1 to 200 mm", 400
+    cartesian_increments_mm[axis] = step_mm
+    return f"Set tool {axis.upper()} increment to {step_mm} mm", 200
+
+
 @app.route('/cartesian-jog', methods=['POST'])
 def cartesian_jog():
     axis = request.args.get('axis')
@@ -1217,6 +1714,12 @@ def cartesian_jog():
         return "Invalid Cartesian axis", 400
     if direction not in (-1, 1):
         return "Direction must be 1 or -1", 400
+    step_mm = parse_cartesian_step_mm(
+        request.args.get("step_mm", str(cartesian_increments_mm[axis]))
+    )
+    if step_mm is None:
+        return "Cartesian step must be a whole number from 1 to 200 mm", 400
+    cartesian_increments_mm[axis] = step_mm
 
     if (
         any(sign not in (-1, 1) for sign in MOTOR_DIRECTION_SIGNS)
@@ -1230,7 +1733,7 @@ def cartesian_jog():
             severity=logging.WARNING,
         )
         return (
-            "Calibrate MOTOR_DIRECTION_SIGNS and JOINT_ZERO_OFFSETS_DEGREES before Cartesian motion",
+            "Align the arm to DH zero and use Capture DH zero before Cartesian motion",
             409,
         )
     if any(motor is None for motor in (motor1, motor2, motor3, motor4, motor5, motor6)):
@@ -1253,7 +1756,7 @@ def cartesian_jog():
     log_event(
         "calculations",
         "MEDIUM",
-        f"Cartesian jog requested: {axis.upper()} {direction * CARTESIAN_STEP_MM:g} mm",
+        f"Cartesian jog requested: {axis.upper()} {direction * step_mm} mm",
     )
     with cartesian_lock:
         try:
@@ -1268,7 +1771,7 @@ def cartesian_jog():
             )
             current_xyz = forward_kinematics(current_joint_radians)
             target_xyz = list(current_xyz)
-            target_xyz[axis_indices[axis]] += direction * CARTESIAN_STEP_MM
+            target_xyz[axis_indices[axis]] += direction * step_mm
             log_event(
                 "calculations",
                 "HIGH",
@@ -1287,9 +1790,9 @@ def cartesian_jog():
             log_event(
                 "motor",
                 "MEDIUM",
-                f"Cartesian move completed: {axis.upper()} {direction * CARTESIAN_STEP_MM:g} mm",
+                f"Cartesian move completed: {axis.upper()} {direction * step_mm} mm",
             )
-            return f"Moved tool {axis.upper()} by {direction * CARTESIAN_STEP_MM:g} mm", 200
+            return f"Moved tool {axis.upper()} by {direction * step_mm} mm", 200
         except ValueError as error:
             log_event(
                 "calculations",
@@ -1546,27 +2049,27 @@ def rot_counter_clockwise():
         log_event("motor", "LOW", f"Motor 4 counter-clockwise move failed: {e}", severity=logging.ERROR)
         return f"Error: {e}", 500
 
-# --- ANGLE 5 ROUTES (MOTORS 5 AND 6 IN THE SAME DIRECTION) ---
+# --- ANGLE 5 ROUTES (MOTORS 5 AND 6 IN OPPOSITE DIRECTIONS) ---
 @app.route('/rot_clockwise2')
 def angle5_clockwise():
     step = increments["motor5"]
-    return run_joint_move("Angle 5 clockwise", step, step, speed_percent["motor5"])
+    return run_joint_move("Angle 5 clockwise", step, -step, speed_percent["motor5"])
 
 @app.route('/rot_counter_clockwise2')
 def angle5_counter_clockwise():
     step = -increments["motor5"]
-    return run_joint_move("Angle 5 counter-clockwise", step, step, speed_percent["motor5"])
+    return run_joint_move("Angle 5 counter-clockwise", step, -step, speed_percent["motor5"])
 
-# --- ANGLE 6 ROUTES (MOTORS 5 AND 6 IN OPPOSITE DIRECTIONS) ---
+# --- ANGLE 6 ROUTES (MOTORS 5 AND 6 IN THE SAME DIRECTION) ---
 @app.route('/rot_clockwise3')
 def angle6_clockwise():
     step = increments["motor6"]
-    return run_joint_move("Angle 6 clockwise", step, -step, speed_percent["motor6"])
+    return run_joint_move("Angle 6 clockwise", step, step, speed_percent["motor6"])
 
 @app.route('/rot_counter_clockwise3')
 def angle6_counter_clockwise():
     step = -increments["motor6"]
-    return run_joint_move("Angle 6 counter-clockwise", step, -step, speed_percent["motor6"])
+    return run_joint_move("Angle 6 counter-clockwise", step, step, speed_percent["motor6"])
 
 # --- MOTOR 7 ROUTES ---
 
