@@ -9,6 +9,8 @@ from robot_arm.runtime import create_hardware_runtime, create_simulated_runtime
 from robot_arm.web.app import create_app
 
 
+#/home/jesus/.pyenv/versions/3.12.2/bin/python /home/jesus/Documents/project_arm/run.py
+
 def main():
     config = RobotConfig.from_env()
     runtime = (

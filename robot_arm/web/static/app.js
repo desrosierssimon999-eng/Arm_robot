@@ -60,6 +60,7 @@ function updateSpeedLabel(motorId, value) {
                 })
                 .catch(error => alert('Unable to update increment: ' + error.message));
         }
+
         function jogCartesian(axis, direction) {
             const step = document.getElementById('cartesian-step-' + axis).value;
             const query = new URLSearchParams({
@@ -192,6 +193,19 @@ Joint angles · ${joints}`;
             const vector = values => `(${values.map(format).join(', ')})`;
             const jointChanges = result.joint_delta_degrees;
             const motorChanges = result.motor_rotation_changes;
+            const hasPoseTarget = Boolean(result.grasp_orientation || result.tool_direction);
+            const poseDescription = result.tool_direction
+                ? `tool +Z direction ${vector(result.tool_direction)}, roll ${format(result.tool_roll_degrees)}°`
+                : `${result.grasp_orientation} approach`;
+            const inverseKinematicsDescription = hasPoseTarget
+                ? 'A numerical 6×6 Jacobian solves position error and rotation-matrix orientation error together using damped least squares. Orientation rows are scaled by 100 mm/radian; each iteration is limited to 8° and converges to 0.25 mm position and 0.01 rad orientation tolerances.'
+                : 'The XYZ-only solver uses damped least squares for position and leaves tool orientation unconstrained.';
+            const inverseKinematicsMethod = hasPoseTarget
+                ? `IK<sub>pose</sub>(p<sub>target</sub>, R<sub>target</sub>, q<sub>current</sub>)`
+                : 'IK<sub>XYZ</sub>(p<sub>target</sub>, q<sub>current</sub>)';
+            const inverseKinematicsFormula = hasPoseTarget
+                ? `IK_pose(${vector(result.target_xyz)} mm, ${poseDescription}, q current) = q preview ${vector(result.predicted_joint_degrees)}°`
+                : `IK_XYZ(${vector(result.target_xyz)} mm, q current) = q preview ${vector(result.predicted_joint_degrees)}°`;
             const motorLines = [
                 ...jointChanges.slice(0, 4).map((delta, index) =>
                     `M${index + 1}: ΔM${index + 1} = s${index + 1} × G${index + 1} × Δq${index + 1} = (${result.motor_direction_signs[index]}) × (${format(result.joint_gear_ratios[index])}) × (${format(delta)}°) = ${format(motorChanges[index])}°`
@@ -233,9 +247,9 @@ ${matrixText}</pre>
                 </section>
                 <section>
                     <h4>2. Inverse kinematics and joint changes</h4>
-                    <p>Formula: q<sub>preview</sub> = IK<sub>XYZ</sub>(p<sub>target</sub>, q<sub>current</sub>); Δq = q<sub>preview</sub> − q<sub>current</sub>. The solver uses damped least squares: Δq<sub>k</sub> = J<sup>T</sup>(JJ<sup>T</sup> + λ<sup>2</sup>I)<sup>−1</sup>(p<sub>target</sub> − FK(q<sub>k</sub>)), iterated to 0.25 mm tolerance (λ = 0.05) with an 8° maximum step. Tool orientation is not constrained.</p>
+                    <p>Formula: q<sub>preview</sub> = ${inverseKinematicsMethod}; Δq = q<sub>preview</sub> − q<sub>current</sub>. ${inverseKinematicsDescription}</p>
                     <pre>q current (J1–J6) = ${vector(result.current_joint_degrees)}°
-IK_XYZ(${vector(result.target_xyz)} mm, q current) = q preview ${vector(result.predicted_joint_degrees)}°
+${inverseKinematicsFormula}
 Δq = q preview − q current = ${vector(jointChanges)}°</pre>
                 </section>
                 <section>
@@ -428,6 +442,158 @@ IK_XYZ(${vector(result.target_xyz)} mm, q current) = q preview ${vector(result.p
             rotatableView.focus();
         });
 
+        const approachInputAxes = ['x', 'y', 'z'];
+        const approachOffsetInputs = approachInputAxes.map(axis =>
+            document.getElementById(`approach-offset-${axis}`)
+        );
+        const approachDirectionInputs = approachInputAxes.map(axis =>
+            document.getElementById(`approach-direction-${axis}`)
+        );
+        const approachRollInput = document.getElementById('approach-roll-degrees');
+        const applyApproachButton = document.getElementById('apply-approach');
+        let approachPreviewKey = null;
+
+        function readApproachPoseInputs() {
+            const readValues = inputs => inputs.map(input =>
+                input.value.trim() === '' ? NaN : Number(input.value)
+            );
+            const offset = readValues(approachOffsetInputs);
+            const direction = readValues(approachDirectionInputs);
+            const roll_degrees = approachRollInput.value.trim() === ''
+                ? NaN
+                : Number(approachRollInput.value);
+            if (
+                !offset.every(Number.isFinite)
+                || !direction.every(Number.isFinite)
+                || !Number.isFinite(roll_degrees)
+            ) {
+                throw new Error('Enter finite numbers for position, direction, and roll.');
+            }
+            if (Math.hypot(...direction) <= 1e-12) {
+                throw new Error('The gripper direction cannot be the zero vector.');
+            }
+            return { offset, direction, roll_degrees };
+        }
+
+        function invalidateApproachPreview() {
+            approachPreviewKey = null;
+            applyApproachButton.disabled = true;
+            const status = document.getElementById('approach-status');
+            status.classList.remove('warning');
+            status.textContent = 'Pose changed. Preview the new target before applying it.';
+            predictedArmPoints = null;
+            predictedJointDegrees = null;
+            targetPoint = null;
+            renderCalculationDetails(null);
+            renderSegmentDetails();
+            renderRobotViews();
+        }
+
+        [...approachOffsetInputs, ...approachDirectionInputs, approachRollInput].forEach(input => {
+            input.addEventListener('input', invalidateApproachPreview);
+        });
+
+        document.getElementById('preview-approach').addEventListener('click', async () => {
+            const status = document.getElementById('approach-status');
+            status.classList.remove('warning');
+            applyApproachButton.disabled = true;
+            approachPreviewKey = null;
+            try {
+                const { offset, direction, roll_degrees } = readApproachPoseInputs();
+                const previewKey = JSON.stringify([offset, direction, roll_degrees]);
+                status.textContent = 'Calculating gripper pose…';
+                const response = await postRequest(
+                    '/api/v1/cartesian/approach/preview',
+                    { offset, direction, roll_degrees }
+                );
+                const result = await response.json();
+                if (!response.ok) {
+                    throw new Error(result.error || 'Unable to calculate gripper pose');
+                }
+                if (
+                    JSON.stringify(readApproachPoseInputs())
+                    !== JSON.stringify({ offset, direction, roll_degrees })
+                ) {
+                    throw new Error('Inputs changed while previewing. Preview the updated pose.');
+                }
+                armPoints = result.current_points;
+                predictedArmPoints = result.predicted_points;
+                predictedJointDegrees = result.predicted_joint_degrees;
+                currentJointDegrees = result.current_joint_degrees;
+                targetPoint = result.target_xyz;
+                renderCalculationDetails(result, offset);
+                renderSegmentDetails();
+                const violations = result.joint_limit_violations || [];
+                if (violations.length) {
+                    const details = violations
+                        .map(({ joint, delta_degrees, limit_degrees }) =>
+                            `J${joint} ${delta_degrees.toFixed(2)}° (limit ±${limit_degrees.toFixed(2)}°)`
+                        )
+                        .join('; ');
+                    status.classList.add('warning');
+                    status.textContent =
+                        `WARNING — over joint limit: ${details}. Reduce the requested motion or review the configured limit; this pose cannot be applied under the current limit.`;
+                } else {
+                    approachPreviewKey = previewKey;
+                    applyApproachButton.disabled = false;
+                    status.textContent =
+                        `Previewed offset (${offset.map(value => value.toFixed(1)).join(', ')}) mm, tool +Z direction (${result.tool_direction.map(value => value.toFixed(3)).join(', ')}), roll ${result.tool_roll_degrees}°. Predicted joint changes: ${result.joint_delta_degrees.map(value => value.toFixed(1)).join(', ')}°. Preview only; no motors moved.`;
+                }
+                renderRobotViews();
+            } catch (error) {
+                predictedArmPoints = null;
+                predictedJointDegrees = null;
+                targetPoint = null;
+                renderCalculationDetails(null);
+                renderSegmentDetails();
+                status.classList.remove('warning');
+                status.textContent = `Unable to preview approach: ${error.message}`;
+                renderRobotViews();
+            }
+        });
+
+        applyApproachButton.addEventListener('click', async () => {
+            let pose;
+            try {
+                pose = readApproachPoseInputs();
+            } catch (error) {
+                document.getElementById('approach-status').textContent = error.message;
+                return;
+            }
+            const previewKey = JSON.stringify([
+                pose.offset,
+                pose.direction,
+                pose.roll_degrees
+            ]);
+            if (approachPreviewKey !== previewKey) {
+                return;
+            }
+            if (!window.confirm(
+                `Apply this gripper pose? Move by (${pose.offset.join(', ')}) mm, point tool +Z along (${pose.direction.join(', ')}), and roll ${pose.roll_degrees}°.`
+            )) {
+                return;
+            }
+
+            const status = document.getElementById('approach-status');
+            applyApproachButton.disabled = true;
+            status.textContent = 'Applying gripper pose…';
+            try {
+                const response = await postRequest(
+                    '/api/v1/cartesian/approach',
+                    pose
+                );
+                const result = await response.json();
+                if (!response.ok) {
+                    throw new Error(result.error || 'Unable to apply gripper pose');
+                }
+                approachPreviewKey = null;
+                status.textContent = 'Applied gripper pose.';
+                await loadRobotPose();
+            } catch (error) {
+                status.textContent = `Unable to apply gripper pose: ${error.message}`;
+            }
+        });
+
         async function loadRobotPose() {
             const status = document.getElementById('pose-status');
             status.textContent = 'Reading live robot pose…';
@@ -577,8 +743,9 @@ IK_XYZ(${vector(result.target_xyz)} mm, q current) = q preview ${vector(result.p
                 const motorRotations = result.motor_rotation_changes
                     .map((degrees, index) => `M${index + 1} ${degrees.toFixed(1)}°`)
                     .join(', ');
-                const previewSummary =
-                    `Predicted target XYZ (${targetText}) mm; joint Δ° (J1–J6): (${jointChanges}); motor-shaft Δ°: ${motorRotations}. M5/M6 form the differential wrist pair. Preview only; no motors moved.`;
+                const previewSummary = result.grasp_orientation
+                    ? `Predicted ${result.grasp_orientation} approach at XYZ (${targetText}) mm; joint Δ° (J1–J6): (${jointChanges}); motor-shaft Δ°: ${motorRotations}. M5/M6 form the differential wrist pair. Preview only; no motors moved.`
+                    : `Predicted position-only XYZ target (${targetText}) mm; tool orientation may change. Preview only; no motors moved.`;
                 const violations = result.joint_limit_violations || [];
                 if (violations.length) {
                     const details = violations

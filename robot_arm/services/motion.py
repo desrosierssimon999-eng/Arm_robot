@@ -4,9 +4,12 @@ import asyncio
 import math
 
 from ..kinematics import (
-    forward_kinematics,
+    forward_kinematics_xyz,
     forward_kinematics_points,
+    grasp_orientation,
+    inverse_kinematics_pose,
     inverse_kinematics_xyz,
+    tool_rotation_from_direction,
 )
 from ..kinematics.motor_mapping import (
     joint_angles_from_motor_positions,
@@ -152,51 +155,66 @@ class MotionService:
             motor_positions = await self.arm.read_positions()
             joint_degrees = self._joint_angles(motor_positions, offsets)
             joint_radians = tuple(math.radians(value) for value in joint_degrees)
-            current_xyz = forward_kinematics(joint_radians)
+            current_xyz = forward_kinematics_xyz(joint_radians)
             target_xyz = tuple(
                 current_xyz[axis] + offset[axis] for axis in range(3)
             )
-            target_joint_radians, target_motor_positions, predicted_points = (
-                self._calculate_cartesian_target(
-                    joint_radians,
-                    target_xyz,
-                    offsets,
-                    enforce_joint_change_limit=False,
-                )
+            return self._preview_cartesian_target(
+                joint_radians,
+                joint_degrees,
+                motor_positions,
+                offsets,
+                target_xyz,
+                enforce_joint_change_limit=False,
             )
-            target_joint_degrees = tuple(
-                math.degrees(value) for value in target_joint_radians
+
+    async def preview_approach(self, orientation):
+        rotation = grasp_orientation(orientation)
+        return await self._preview_tool_pose(
+            (0.0, 0.0, 0.0),
+            rotation,
+            grasp_orientation=orientation,
+        )
+
+    async def preview_tool_pose(self, offset, direction, roll_degrees=0.0):
+        rotation = tool_rotation_from_direction(direction, roll_degrees)
+        normalized_direction = tuple(rotation[row][2] for row in range(3))
+        return await self._preview_tool_pose(
+            offset,
+            rotation,
+            tool_direction=normalized_direction,
+            tool_roll_degrees=roll_degrees,
+        )
+
+    async def _preview_tool_pose(
+        self,
+        offset,
+        rotation,
+        *,
+        grasp_orientation=None,
+        tool_direction=None,
+        tool_roll_degrees=None,
+    ):
+        self._validate_offset(offset)
+        async with self._motion_lock:
+            self._ensure_motion_available()
+            offsets = self._require_calibration()
+            motor_positions = await self.arm.read_positions()
+            joint_degrees = self._joint_angles(motor_positions, offsets)
+            joint_radians = tuple(math.radians(value) for value in joint_degrees)
+            current_xyz = forward_kinematics_xyz(joint_radians)
+            return self._preview_cartesian_target(
+                joint_radians,
+                joint_degrees,
+                motor_positions,
+                offsets,
+                tuple(current_xyz[index] + offset[index] for index in range(3)),
+                target_rotation=rotation,
+                orientation=grasp_orientation,
+                tool_direction=tool_direction,
+                tool_roll_degrees=tool_roll_degrees,
+                enforce_joint_change_limit=False,
             )
-            joint_delta_degrees = tuple(
-                target - current
-                for target, current in zip(target_joint_degrees, joint_degrees)
-            )
-            motor_rotation_changes = tuple(
-                target - current
-                for target, current in zip(target_motor_positions, motor_positions)
-            )
-            violations = [
-                {
-                    "joint": index + 1,
-                    "delta_degrees": delta,
-                    "limit_degrees": self.config.max_joint_change_degrees,
-                }
-                for index, delta in enumerate(joint_delta_degrees)
-                if abs(delta) > self.config.max_joint_change_degrees + 1e-9
-            ]
-            return {
-                "current_points": forward_kinematics_points(joint_radians),
-                "predicted_points": predicted_points,
-                "current_xyz": current_xyz,
-                "current_joint_degrees": joint_degrees,
-                "predicted_joint_degrees": target_joint_degrees,
-                "target_xyz": target_xyz,
-                "joint_delta_degrees": joint_delta_degrees,
-                "motor_rotation_changes": motor_rotation_changes,
-                "motor_direction_signs": self.config.motor_direction_signs,
-                "joint_gear_ratios": self.config.joint_gear_ratios,
-                "joint_limit_violations": violations,
-            }
 
     async def jog_cartesian(self, axis, direction, step_mm):
         if axis not in ("x", "y", "z"):
@@ -220,7 +238,7 @@ class MotionService:
             current_joint_radians = tuple(
                 math.radians(value) for value in current_joint_degrees
             )
-            current_xyz = forward_kinematics(current_joint_radians)
+            current_xyz = forward_kinematics_xyz(current_joint_radians)
             target_xyz = list(current_xyz)
             target_xyz[("x", "y", "z").index(axis)] += direction * step_mm
             target_joint_radians, target_motor_positions, _ = (
@@ -250,6 +268,77 @@ class MotionService:
                     math.degrees(value) for value in target_joint_radians
                 ),
             }
+
+    async def move_approach(self, orientation):
+        rotation = grasp_orientation(orientation)
+        return await self._move_tool_pose(
+            (0.0, 0.0, 0.0),
+            rotation,
+            grasp_orientation=orientation,
+        )
+
+    async def move_tool_pose(self, offset, direction, roll_degrees=0.0):
+        rotation = tool_rotation_from_direction(direction, roll_degrees)
+        normalized_direction = tuple(rotation[row][2] for row in range(3))
+        return await self._move_tool_pose(
+            offset,
+            rotation,
+            tool_direction=normalized_direction,
+            tool_roll_degrees=roll_degrees,
+        )
+
+    async def _move_tool_pose(
+        self,
+        offset,
+        rotation,
+        *,
+        grasp_orientation=None,
+        tool_direction=None,
+        tool_roll_degrees=None,
+    ):
+        self._validate_offset(offset)
+        async with self._motion_lock:
+            self._ensure_motion_available()
+            offsets = self._require_calibration()
+            motor_positions = await self.arm.read_positions()
+            joint_degrees = self._joint_angles(motor_positions, offsets)
+            joint_radians = tuple(math.radians(value) for value in joint_degrees)
+            current_xyz = forward_kinematics_xyz(joint_radians)
+            target_xyz = tuple(
+                current_xyz[index] + offset[index] for index in range(3)
+            )
+            target_joint_radians, target_motor_positions, _ = (
+                self._calculate_pose_target(
+                    joint_radians,
+                    target_xyz,
+                    offsets,
+                    rotation,
+                    enforce_joint_change_limit=True,
+                )
+            )
+            speeds_user = tuple(
+                self.config.cartesian_joint_speed_degrees_per_second
+                * ratio
+                * self.settings.motor_speed(index + 1)
+                / 100.0
+                for index, ratio in enumerate(self.config.joint_gear_ratios)
+            )
+            await self._move_or_stop(
+                self.arm.move_all_to(target_motor_positions, speeds_user)
+            )
+            result = {
+                "target_xyz": target_xyz,
+                "joint_degrees": tuple(
+                    math.degrees(value) for value in target_joint_radians
+                ),
+            }
+            if grasp_orientation is not None:
+                result["grasp_orientation"] = grasp_orientation
+            if tool_direction is not None:
+                result["tool_direction"] = tool_direction
+            if tool_roll_degrees is not None:
+                result["tool_roll_degrees"] = tool_roll_degrees
+            return result
 
     async def move_manual(self, command):
         if command not in _MANUAL_MOVES:
@@ -396,7 +485,12 @@ class MotionService:
         )
 
     def _calculate_cartesian_target(
-        self, current_joint_radians, target_xyz, offsets, *, enforce_joint_change_limit
+        self,
+        current_joint_radians,
+        target_xyz,
+        offsets,
+        *,
+        enforce_joint_change_limit,
     ):
         target_joint_radians = inverse_kinematics_xyz(
             target_xyz,
@@ -404,6 +498,27 @@ class MotionService:
             max_joint_change_degrees=self.config.max_joint_change_degrees,
             enforce_joint_change_limit=enforce_joint_change_limit,
         )
+        return self._convert_joint_target(target_joint_radians, offsets)
+
+    def _calculate_pose_target(
+        self,
+        current_joint_radians,
+        target_xyz,
+        offsets,
+        target_rotation,
+        *,
+        enforce_joint_change_limit,
+    ):
+        target_joint_radians = inverse_kinematics_pose(
+            target_xyz,
+            target_rotation,
+            current_joint_radians,
+            max_joint_change_degrees=self.config.max_joint_change_degrees,
+            enforce_joint_change_limit=enforce_joint_change_limit,
+        )
+        return self._convert_joint_target(target_joint_radians, offsets)
+
+    def _convert_joint_target(self, target_joint_radians, offsets):
         target_degrees = tuple(
             math.degrees(value) for value in target_joint_radians
         )
@@ -418,6 +533,80 @@ class MotionService:
             target_motor_positions,
             forward_kinematics_points(target_joint_radians),
         )
+
+    def _preview_cartesian_target(
+        self,
+        current_joint_radians,
+        current_joint_degrees,
+        motor_positions,
+        offsets,
+        target_xyz,
+        *,
+        target_rotation=None,
+        orientation=None,
+        tool_direction=None,
+        tool_roll_degrees=None,
+        enforce_joint_change_limit,
+    ):
+        if target_rotation is None:
+            target_joint_radians, target_motor_positions, predicted_points = (
+                self._calculate_cartesian_target(
+                    current_joint_radians,
+                    target_xyz,
+                    offsets,
+                    enforce_joint_change_limit=enforce_joint_change_limit,
+                )
+            )
+        else:
+            target_joint_radians, target_motor_positions, predicted_points = (
+                self._calculate_pose_target(
+                    current_joint_radians,
+                    target_xyz,
+                    offsets,
+                    target_rotation,
+                    enforce_joint_change_limit=enforce_joint_change_limit,
+                )
+            )
+        target_joint_degrees = tuple(
+            math.degrees(value) for value in target_joint_radians
+        )
+        joint_delta_degrees = tuple(
+            target - current
+            for target, current in zip(target_joint_degrees, current_joint_degrees)
+        )
+        motor_rotation_changes = tuple(
+            target - current
+            for target, current in zip(target_motor_positions, motor_positions)
+        )
+        violations = [
+            {
+                "joint": index + 1,
+                "delta_degrees": delta,
+                "limit_degrees": self.config.max_joint_change_degrees,
+            }
+            for index, delta in enumerate(joint_delta_degrees)
+            if abs(delta) > self.config.max_joint_change_degrees + 1e-9
+        ]
+        result = {
+            "current_points": forward_kinematics_points(current_joint_radians),
+            "predicted_points": predicted_points,
+            "current_xyz": forward_kinematics_xyz(current_joint_radians),
+            "current_joint_degrees": current_joint_degrees,
+            "predicted_joint_degrees": target_joint_degrees,
+            "target_xyz": target_xyz,
+            "joint_delta_degrees": joint_delta_degrees,
+            "motor_rotation_changes": motor_rotation_changes,
+            "motor_direction_signs": self.config.motor_direction_signs,
+            "joint_gear_ratios": self.config.joint_gear_ratios,
+            "joint_limit_violations": violations,
+        }
+        if orientation is not None:
+            result["grasp_orientation"] = orientation
+        if tool_direction is not None:
+            result["tool_direction"] = tool_direction
+        if tool_roll_degrees is not None:
+            result["tool_roll_degrees"] = tool_roll_degrees
+        return result
 
     @staticmethod
     def _validate_offset(offset):

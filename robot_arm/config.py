@@ -11,7 +11,7 @@ from .kinematics import DH_PARAMETERS
 @dataclass(frozen=True)
 class RobotConfig:
     dh_parameters: tuple = DH_PARAMETERS
-    joint_gear_ratios: tuple[float, ...] = (13.5, 150.0, 150.0, 48.0, 67.82, 67.82)
+    joint_gear_ratios: tuple[float, ...] = (13.5, 150.0, 150.0, 48.0 * 0.35, 67.82 * 0.35, 67.82 * 0.35)
     motor_direction_signs: tuple[int, ...] = (1, 1, 1, 1, 1, 1)
     max_joint_change_degrees: float = 60.0
     cartesian_joint_speed_degrees_per_second: float = 2.0

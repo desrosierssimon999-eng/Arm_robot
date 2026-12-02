@@ -45,6 +45,67 @@
         }
         .calibration-card .visual-button { width: 100%; }
         .cartesian-panel { min-width: 0; }
+        .tool-control-stack {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            min-width: 0;
+        }
+        .approach-fields {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 12px;
+            margin-top: 12px;
+        }
+        .approach-fields h3 {
+            font-size: 13px;
+            margin-bottom: 6px;
+        }
+        .approach-vector-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 7px;
+        }
+        .approach-vector-grid label {
+            color: #636366;
+            display: flex;
+            flex-direction: column;
+            font-size: 12px;
+            gap: 4px;
+        }
+        .approach-vector-grid input {
+            border: 1px solid #c7c7cc;
+            border-radius: 8px;
+            font: inherit;
+            min-width: 0;
+            padding: 9px;
+        }
+        .approach-roll-control {
+            color: #636366;
+            display: flex;
+            flex-direction: column;
+            font-size: 12px;
+            gap: 4px;
+            margin-top: 8px;
+            max-width: 160px;
+        }
+        .approach-roll-control input {
+            border: 1px solid #c7c7cc;
+            border-radius: 8px;
+            font: inherit;
+            min-width: 0;
+            padding: 9px;
+        }
+        .approach-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-top: 10px;
+        }
+        .approach-actions button:disabled {
+            cursor: not-allowed;
+            opacity: 0.55;
+        }
         .tool-jog-grid {
             display: grid;
             grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -258,6 +319,7 @@
         @media (max-width: 700px) {
             .tool-and-calibration-controls,
             .manual-control-layout { grid-template-columns: 1fr; }
+            .approach-fields { grid-template-columns: 1fr; }
             .joint-controls-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
             .tool-jog-grid { grid-template-columns: 1fr; }
             .visual-grid { grid-template-columns: 1fr; }

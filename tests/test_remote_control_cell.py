@@ -1,9 +1,11 @@
+import math
 import re
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from robot_arm.config import RobotConfig
+from robot_arm.kinematics import forward_kinematics
 from robot_arm.runtime import create_simulated_runtime
 from robot_arm.web.app import create_app
 
@@ -34,13 +36,26 @@ class RobotWebTests(unittest.TestCase):
     def test_control_panel_order_and_compact_motor_grid(self):
         page = self.client.get("/").get_data(as_text=True)
         calibration = page.index("DH Zero Calibration")
+        approach = page.index("Gripper approach")
         tools = page.index("Tool controls (X, Y, Z)")
         motors = page.index("Single motor controls")
         visualizer = page.index("DH Robot Model &amp; Target Point")
         self.assertLess(calibration, tools)
+        self.assertLess(approach, tools)
         self.assertLess(tools, motors)
         self.assertLess(motors, visualizer)
         self.assertIn('aria-label="Claw controls"', page)
+        for field in (
+            "approach-offset-x",
+            "approach-offset-y",
+            "approach-offset-z",
+            "approach-direction-x",
+            "approach-direction-y",
+            "approach-direction-z",
+            "approach-roll-degrees",
+        ):
+            self.assertIn(f'id="{field}"', page)
+        self.assertIn("Direction values are normalized automatically", page)
 
         styles = self.client.get("/static/style.css").get_data(as_text=True)
         self.assertIn("grid-template-columns: repeat(3, minmax(0, 1fr))", styles)
@@ -110,6 +125,147 @@ class RobotWebTests(unittest.TestCase):
             headers=self.csrf_headers,
         )
         self.assertEqual(boolean_increment.status_code, 400)
+
+        invalid_orientation = self.client.post(
+            "/api/v1/cartesian/approach/preview",
+            json={"orientation": "diagonal"},
+            headers=self.csrf_headers,
+        )
+        self.assertEqual(invalid_orientation.status_code, 400)
+        invalid_direction = self.client.post(
+            "/api/v1/cartesian/approach/preview",
+            json={"offset": [0, 0, 0], "direction": [0, 0, 0]},
+            headers=self.csrf_headers,
+        )
+        self.assertEqual(invalid_direction.status_code, 400)
+        invalid_roll = self.client.post(
+            "/api/v1/cartesian/approach/preview",
+            json={
+                "offset": [0, 0, 0],
+                "direction": [0, 0, 1],
+                "roll_degrees": True,
+            },
+            headers=self.csrf_headers,
+        )
+        self.assertEqual(invalid_roll.status_code, 400)
+
+    def test_approach_preview_is_six_axis_and_does_not_move_motors(self):
+        calibrated = self.client.post(
+            "/calibrate-zero",
+            headers=self.csrf_headers,
+        )
+        self.assertEqual(calibrated.status_code, 200)
+        positions_before = self.runtime.submit(
+            self.runtime.arm.read_positions(),
+            timeout=5,
+        )
+        xyz_preview = self.client.post(
+            "/cartesian-preview?dx=0&dy=0&dz=0",
+            headers=self.csrf_headers,
+        )
+        self.assertEqual(xyz_preview.status_code, 200)
+        self.assertNotIn("grasp_orientation", xyz_preview.get_json())
+
+        response = self.client.post(
+            "/api/v1/cartesian/approach/preview",
+            json={"orientation": "front"},
+            headers=self.csrf_headers,
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["grasp_orientation"], "front")
+        positions_after = self.runtime.submit(
+            self.runtime.arm.read_positions(),
+            timeout=5,
+        )
+        self.assertEqual(positions_after, positions_before)
+
+    def test_gripper_pose_preview_and_apply_combine_offset_and_direction(self):
+        calibrated = self.client.post(
+            "/calibrate-zero",
+            headers=self.csrf_headers,
+        )
+        self.assertEqual(calibrated.status_code, 200)
+
+        current_transform = forward_kinematics((0.0,) * 6)
+        direction = [current_transform[row][2] for row in range(3)]
+        offset = [1.0, 2.0, 3.0]
+        payload = {"offset": offset, "direction": direction, "roll_degrees": 15}
+        positions_before = self.runtime.submit(
+            self.runtime.arm.read_positions(),
+            timeout=5,
+        )
+
+        preview = self.client.post(
+            "/api/v1/cartesian/approach/preview",
+            json=payload,
+            headers=self.csrf_headers,
+        )
+        self.assertEqual(preview.status_code, 200, preview.get_json())
+        preview_data = preview.get_json()
+        self.assertEqual(preview_data["tool_roll_degrees"], 15.0)
+        for axis in range(3):
+            self.assertAlmostEqual(preview_data["tool_direction"][axis], direction[axis])
+        for axis in range(3):
+            self.assertAlmostEqual(
+                preview_data["target_xyz"][axis],
+                preview_data["current_xyz"][axis] + offset[axis],
+                places=2,
+            )
+        positions_after_preview = self.runtime.submit(
+            self.runtime.arm.read_positions(),
+            timeout=5,
+        )
+        self.assertEqual(positions_after_preview, positions_before)
+
+        applied = self.client.post(
+            "/api/v1/cartesian/approach",
+            json=payload,
+            headers=self.csrf_headers,
+        )
+        self.assertEqual(applied.status_code, 200, applied.get_json())
+        actual = self.client.get("/robot-state").get_json()["xyz"]
+        self.assertLess(math.dist(actual, preview_data["target_xyz"]), 0.5)
+
+    def test_example_pose_preview_flags_per_joint_limit_without_moving(self):
+        calibrated = self.client.post(
+            "/calibrate-zero",
+            headers=self.csrf_headers,
+        )
+        self.assertEqual(calibrated.status_code, 200)
+        positions_before = self.runtime.submit(
+            self.runtime.arm.read_positions(),
+            timeout=5,
+        )
+
+        payload = {"offset": [50, 50, 10], "direction": [0, 0, 1]}
+        preview = self.client.post(
+            "/api/v1/cartesian/approach/preview",
+            json=payload,
+            headers=self.csrf_headers,
+        )
+        self.assertEqual(preview.status_code, 200, preview.get_json())
+        result = preview.get_json()
+        self.assertEqual(result["tool_direction"], [0.0, 0.0, 1.0])
+        self.assertEqual(result["tool_roll_degrees"], 0.0)
+        for actual, expected in zip(result["target_xyz"], (405.672, 50.0, 578.075)):
+            self.assertAlmostEqual(actual, expected, places=2)
+        self.assertEqual(
+            {item["joint"] for item in result["joint_limit_violations"]},
+            {5, 6},
+        )
+
+        apply = self.client.post(
+            "/api/v1/cartesian/approach",
+            json=payload,
+            headers=self.csrf_headers,
+        )
+        self.assertEqual(apply.status_code, 422)
+        positions_after = self.runtime.submit(
+            self.runtime.arm.read_positions(),
+            timeout=5,
+        )
+        self.assertEqual(positions_after, positions_before)
 
     def test_calibration_confirmation_is_visible_after_restart(self):
         captured = self.client.post(

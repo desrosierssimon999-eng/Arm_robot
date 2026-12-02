@@ -6,7 +6,11 @@ from .craig_modified_dh import (
     UnreachableTargetError,
     forward_kinematics,
     forward_kinematics_points,
+    forward_kinematics_xyz,
+    grasp_orientation,
+    inverse_kinematics_pose,
     inverse_kinematics_xyz,
+    tool_rotation_from_direction,
 )
 
 __all__ = [
@@ -15,5 +19,9 @@ __all__ = [
     "UnreachableTargetError",
     "forward_kinematics",
     "forward_kinematics_points",
+    "forward_kinematics_xyz",
+    "grasp_orientation",
+    "inverse_kinematics_pose",
     "inverse_kinematics_xyz",
+    "tool_rotation_from_direction",
 ]

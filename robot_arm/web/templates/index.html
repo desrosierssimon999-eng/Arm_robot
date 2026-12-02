@@ -26,9 +26,41 @@
                 <p class="pose-status" id="pose-status" role="status">Reference model, not measured: all six joint angles are 0°. Align the arm to DH zero, then capture encoder offsets; this does not move the motors. A saved calibration must be confirmed after each app restart.</p>
                 {% endif %}
             </section>
+            <div class="tool-control-stack">
+            <section class="visual-card approach-panel" aria-label="Gripper approach tool">
+                <h2>Gripper approach</h2>
+                <p class="control-hint">Enter relative XYZ offsets from the gripper tip’s current position and the desired direction of the gripper’s local +Z axis, both in the robot base frame. Direction values are normalized automatically. Choose a roll angle in degrees around that direction; positive values follow the right-hand rule, and 0° uses the automatic reference. Preview or apply respects the {{ max_joint_change_degrees|int }}° per-joint limit.</p>
+                <div class="approach-fields">
+                    <div>
+                        <h3>Position offset (mm)</h3>
+                        <div class="approach-vector-grid">
+                            <label for="approach-offset-x">ΔX<input id="approach-offset-x" type="number" step="any" value="0" required></label>
+                            <label for="approach-offset-y">ΔY<input id="approach-offset-y" type="number" step="any" value="0" required></label>
+                            <label for="approach-offset-z">ΔZ<input id="approach-offset-z" type="number" step="any" value="0" required></label>
+                        </div>
+                    </div>
+                    <div>
+                        <h3>Gripper +Z direction (base XYZ)</h3>
+                        <div class="approach-vector-grid">
+                            <label for="approach-direction-x">X<input id="approach-direction-x" type="number" step="any" value="0" required></label>
+                            <label for="approach-direction-y">Y<input id="approach-direction-y" type="number" step="any" value="0" required></label>
+                            <label for="approach-direction-z">Z<input id="approach-direction-z" type="number" step="any" value="1" required></label>
+                        </div>
+                        <label class="approach-roll-control" for="approach-roll-degrees">
+                            Roll around direction (°)
+                            <input id="approach-roll-degrees" type="number" step="any" value="0" required>
+                        </label>
+                    </div>
+                </div>
+                <div class="approach-actions">
+                    <button class="visual-button secondary" id="preview-approach" type="button">Preview approach</button>
+                    <button class="visual-button" id="apply-approach" type="button" disabled>Apply approach</button>
+                </div>
+                <p class="target-status" id="approach-status" role="status">No approach preview.</p>
+            </section>
             <section class="visual-card cartesian-panel" aria-label="Cartesian tool controls">
                 <h2>Tool controls (X, Y, Z)</h2>
-                <p class="control-hint">Choose an independent 1–200 mm increment for each axis. A jog can be rejected if it is unreachable or any joint would move more than {{ max_joint_change_degrees|int }}°. Capture or confirm DH zero before moving.</p>
+                <p class="control-hint">Choose an independent 1–200 mm increment for each axis. These original XYZ controls solve position only, so the tool orientation may change. A jog can be rejected if unreachable or if any joint would move more than {{ max_joint_change_degrees|int }}°. Capture or confirm DH zero before moving.</p>
                 <div class="tool-jog-grid">
                     <div class="motor-card compact-control-card">
                         <div class="motor-title">Tool X</div>
@@ -59,6 +91,7 @@
                     </div>
                 </div>
             </section>
+            </div>
         </div>
         <section class="manual-controls" aria-label="Single motor controls">
             <h2>Single motor controls</h2>
@@ -210,7 +243,7 @@
                     <p>Preview a target to see the formulas populated with the current pose and requested values.</p>
                 </div>
             </details>
-            <p class="control-hint">Enter XYZ offsets from the live tool position. The preview can show over-limit poses with a warning; Cartesian jog still enforces the joint-change limit. Tool orientation may change. Preview only reads motor positions and never commands movement.</p>
+            <p class="control-hint">Enter XYZ offsets from the live tool position. This preview uses the original position-only solver and never commands movement.</p>
             <form class="target-form" id="target-form">
                 <label for="target-dx">ΔX (mm)<input id="target-dx" type="number" step="any" value="5" required></label>
                 <label for="target-dy">ΔY (mm)<input id="target-dy" type="number" step="any" value="0" required></label>

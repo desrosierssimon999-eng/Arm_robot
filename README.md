@@ -89,6 +89,11 @@ area and be prepared to remove motor power.
 - `POST /api/v1/manual/<command>`, `POST /api/v1/cartesian/jog`,
   `POST /api/v1/cartesian/preview`, and `POST /api/v1/gripper/<action>` handle
   movement and preview.
+- Cartesian XYZ preview and jog remain position-only. The separate gripper
+  approach tool previews with `POST /api/v1/cartesian/approach/preview` and
+  applies with `POST /api/v1/cartesian/approach`, accepting an `orientation`
+  value of `left`, `right`, `front`, `back`, `top`, or `bottom` (default `top`).
+  The tool's +Z axis points along base −X, +X, +Y, −Y, −Z, or +Z respectively.
 - `POST /api/v1/calibration/zero` captures encoder offsets;
   `POST /api/v1/calibration/confirm` activates a saved calibration for the
   current run.

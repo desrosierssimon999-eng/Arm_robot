@@ -2,6 +2,7 @@
 
 import hmac
 import logging
+import math
 import re
 
 from flask import Blueprint, current_app, jsonify, request, session
@@ -29,6 +30,42 @@ def _json_body():
     if not isinstance(body, dict):
         raise ValueError("Request body must be a JSON object")
     return body
+
+
+def _xyz_vector(value, name):
+    if not isinstance(value, list) or len(value) != 3:
+        raise ValueError(f"{name} must be an array of three numbers")
+    if any(isinstance(component, bool) for component in value):
+        raise ValueError(f"{name} values must be numeric, not boolean")
+    try:
+        vector = tuple(float(component) for component in value)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"{name} values must be numeric: {error}") from error
+    if not all(math.isfinite(component) for component in vector):
+        raise ValueError(f"{name} values must be finite")
+    return vector
+
+
+def _approach_arguments():
+    body = _json_body()
+    if "direction" not in body:
+        if "offset" in body or "roll_degrees" in body:
+            raise ValueError("A tool direction is required when sending offsets or roll")
+        return None, body.get("orientation", "top")
+    if "orientation" in body:
+        raise ValueError("Provide either a direction vector or a named orientation")
+    offset = _xyz_vector(body.get("offset", [0.0, 0.0, 0.0]), "offset")
+    direction = _xyz_vector(body["direction"], "direction")
+    raw_roll = body.get("roll_degrees", 0.0)
+    if isinstance(raw_roll, bool):
+        raise ValueError("roll_degrees must be a finite number")
+    try:
+        roll_degrees = float(raw_roll)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"roll_degrees must be numeric: {error}") from error
+    if not math.isfinite(roll_degrees):
+        raise ValueError("roll_degrees must be a finite number")
+    return (offset, direction, roll_degrees), None
 
 
 def _value(name, *, query_name=None):
@@ -119,6 +156,34 @@ def cartesian_preview():
     except (TypeError, ValueError) as error:
         return jsonify(error=f"XYZ offsets must be numeric: {error}"), 400
     return _execute(_runtime().motion.preview_cartesian(offset))
+
+
+@api.post("/api/v1/cartesian/approach/preview")
+def cartesian_approach_preview():
+    try:
+        tool_pose, orientation = _approach_arguments()
+    except ValueError as error:
+        return jsonify(error=str(error)), 400
+    if tool_pose is not None:
+        offset, direction, roll_degrees = tool_pose
+        return _execute(
+            _runtime().motion.preview_tool_pose(offset, direction, roll_degrees)
+        )
+    return _execute(_runtime().motion.preview_approach(orientation))
+
+
+@api.post("/api/v1/cartesian/approach")
+def cartesian_approach():
+    try:
+        tool_pose, orientation = _approach_arguments()
+    except ValueError as error:
+        return jsonify(error=str(error)), 400
+    if tool_pose is not None:
+        offset, direction, roll_degrees = tool_pose
+        return _execute(
+            _runtime().motion.move_tool_pose(offset, direction, roll_degrees)
+        )
+    return _execute(_runtime().motion.move_approach(orientation))
 
 
 @api.post("/api/v1/cartesian/increment")
