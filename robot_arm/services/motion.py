@@ -16,6 +16,7 @@ from ..kinematics.motor_mapping import (
     motor_positions_for_joint_angles,
 )
 from .calibration import CalibrationManager
+from .saved_motor_position import SavedMotorPositionStore
 
 
 class RobotNotReadyError(RuntimeError):
@@ -58,6 +59,9 @@ class MotionService:
         self._motion_lock = asyncio.Lock()
         self._stop_lock = asyncio.Lock()
         self._stop_latched = False
+        self.saved_motor_position_store = SavedMotorPositionStore(
+            config.saved_motor_positions_path
+        )
 
     async def initialize(self):
         await self.arm.initialize()
@@ -119,6 +123,66 @@ class MotionService:
                 "points": points,
                 "joint_degrees": joint_degrees,
                 "xyz": points[-1],
+            }
+
+    async def read_motor_positions(self):
+        async with self._motion_lock:
+            motor_positions = await self.arm.read_positions()
+            motor_degrees = tuple(
+                position * sign / ratio
+                for position, sign, ratio in zip(
+                    motor_positions,
+                    self.config.motor_direction_signs,
+                    self.config.joint_gear_ratios,
+                )
+            )
+            return {
+                "motor_positions_units": motor_positions,
+                "motor_equivalent_degrees": motor_degrees,
+                "gripper_commanded_degrees": self.gripper.angle,
+            }
+
+    async def saved_motor_position_status(self):
+        record = self.saved_motor_position_store.load()
+        if record is None:
+            return {"available": False, "saved_at": None}
+        self._validate_saved_motor_position(record)
+        return {"available": True, "saved_at": record.saved_at}
+
+    async def save_motor_positions(self):
+        async with self._motion_lock:
+            motor_positions = await self.arm.read_positions()
+            record = self.saved_motor_position_store.save(
+                motor_positions,
+                self.config.motor_direction_signs,
+                self.config.joint_gear_ratios,
+            )
+            return {
+                "available": True,
+                "saved_at": record.saved_at,
+                "motor_positions_units": record.motor_positions_units,
+            }
+
+    async def set_saved_motor_positions(self, operator_confirmed):
+        if operator_confirmed is not True:
+            raise ValueError("Explicit operator confirmation is required")
+        async with self._motion_lock:
+            self._ensure_motion_available()
+            record = self.saved_motor_position_store.load()
+            if record is None:
+                raise ValueError("No saved motor position is available")
+            self._validate_saved_motor_position(record)
+
+            speeds_user = tuple(
+                self._cartesian_motor_speed(index, ratio)
+                for index, ratio in enumerate(self.config.joint_gear_ratios)
+            )
+            await self._move_or_stop(
+                self.arm.move_all_to(record.motor_positions_units, speeds_user)
+            )
+            return {
+                "motor_positions_units": record.motor_positions_units,
+                "saved_at": record.saved_at,
             }
 
     async def capture_dh_zero(self):
@@ -250,10 +314,7 @@ class MotionService:
                 )
             )
             speeds_user = tuple(
-                self.config.cartesian_joint_speed_degrees_per_second
-                * ratio
-                * self.settings.motor_speed(index + 1)
-                / 100.0
+                self._cartesian_motor_speed(index, ratio)
                 for index, ratio in enumerate(self.config.joint_gear_ratios)
             )
             await self._move_or_stop(
@@ -317,10 +378,7 @@ class MotionService:
                 )
             )
             speeds_user = tuple(
-                self.config.cartesian_joint_speed_degrees_per_second
-                * ratio
-                * self.settings.motor_speed(index + 1)
-                / 100.0
+                self._cartesian_motor_speed(index, ratio)
                 for index, ratio in enumerate(self.config.joint_gear_ratios)
             )
             await self._move_or_stop(
@@ -410,12 +468,19 @@ class MotionService:
                 "motor_position_deltas": motor_deltas,
             }
 
-    async def move_gripper(self, direction):
+    async def move_gripper(self, direction, additional_degrees=0.0):
         if direction not in (-1, 1):
             raise ValueError("Gripper direction must be 1 or -1")
+        if (
+            isinstance(additional_degrees, bool)
+            or not isinstance(additional_degrees, (int, float))
+            or not math.isfinite(additional_degrees)
+            or not 0 <= additional_degrees <= 10
+        ):
+            raise ValueError("Additional gripper movement must be from 0 to 10 degrees")
         async with self._motion_lock:
             self._ensure_motion_available()
-            increment = self.settings.motor_increment(7)
+            increment = self.settings.motor_increment(7) + additional_degrees
             return await self.gripper.move_by(
                 direction * increment,
                 self.settings.motor_speed(7),
@@ -483,6 +548,27 @@ class MotionService:
             direction_signs=self.config.motor_direction_signs,
             zero_offsets_degrees=offsets,
         )
+
+    def _cartesian_motor_speed(self, motor_index, gear_ratio):
+        joint_speed = (
+            self.config.cartesian_wrist_joint_speed_degrees_per_second
+            if motor_index >= 3
+            else self.config.cartesian_joint_speed_degrees_per_second
+        )
+        return (
+            joint_speed
+            * gear_ratio
+            * self.settings.motor_speed(motor_index + 1)
+            / 100.0
+        )
+
+    def _validate_saved_motor_position(self, record):
+        if record.motor_direction_signs != self.config.motor_direction_signs:
+            raise ValueError(
+                "Saved motor position uses different motor direction signs"
+            )
+        if record.joint_gear_ratios != self.config.joint_gear_ratios:
+            raise ValueError("Saved motor position uses different gear ratios")
 
     def _calculate_cartesian_target(
         self,

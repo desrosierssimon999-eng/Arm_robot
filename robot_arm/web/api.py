@@ -130,6 +130,38 @@ def robot_state():
     return _execute(_runtime().motion.read_robot_state())
 
 
+@api.get("/api/v1/motors/positions")
+@api.get("/motor-positions")
+def motor_positions():
+    return _execute(_runtime().motion.read_motor_positions())
+
+
+@api.get("/api/v1/motors/saved-position")
+@api.get("/saved-motor-position")
+def saved_motor_position_status():
+    return _execute(_runtime().motion.saved_motor_position_status())
+
+
+@api.post("/api/v1/motors/saved-position")
+@api.post("/save-motor-position")
+def save_motor_position():
+    return _execute(_runtime().motion.save_motor_positions())
+
+
+@api.post("/api/v1/motors/saved-position/set")
+@api.post("/set-saved-motor-position")
+def set_saved_motor_position():
+    try:
+        body = _json_body()
+    except ValueError as error:
+        return jsonify(error=str(error)), 400
+    return _execute(
+        _runtime().motion.set_saved_motor_positions(
+            body.get("operator_confirmed")
+        )
+    )
+
+
 @api.post("/api/v1/calibration/zero")
 @api.post("/calibrate-zero")
 def capture_dh_zero():
@@ -268,7 +300,28 @@ def gripper_command(action):
     directions = {"open": 1, "close": -1}
     if action not in directions:
         return jsonify(error="Gripper action must be 'open' or 'close'"), 400
-    return _execute(_runtime().motion.move_gripper(directions[action]))
+    try:
+        body = _json_body()
+        additional_degrees = body.get("additional_degrees", 0)
+        if (
+            isinstance(additional_degrees, bool)
+            or not isinstance(additional_degrees, (int, float))
+            or not math.isfinite(additional_degrees)
+            or not 0 <= additional_degrees <= 10
+        ):
+            raise ValueError(
+                "additional_degrees must be from 0 to 10 degrees"
+            )
+        if action != "close" and additional_degrees:
+            raise ValueError("additional_degrees is only valid when closing")
+    except ValueError as error:
+        return jsonify(error=str(error)), 400
+    return _execute(
+        _runtime().motion.move_gripper(
+            directions[action],
+            additional_degrees,
+        )
+    )
 
 
 for _action in ("open", "close"):

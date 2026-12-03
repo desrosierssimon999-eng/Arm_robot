@@ -65,6 +65,13 @@ versioned JSON calibration is written atomically. After a restart, a saved
 calibration remains inactive until an operator verifies the arm's physical
 pose and explicitly confirms it in the UI.
 
+The UI can separately save the measured absolute positions of M1–M6 to
+`data/saved_motor_positions.json` and restore them later in the same or a later
+run. This file is separate from DH calibration; the claw is not included.
+Restoring requires explicit operator confirmation and is rejected if the saved
+motor direction signs or gear ratios no longer match the configuration. Set
+`ROBOT_SAVED_MOTOR_POSITIONS_PATH` to change the saved-position file path.
+
 All movement endpoints use `POST`; legacy command URLs remain aliases but reject
 `GET`. Browser commands require the session CSRF token. Manual, Cartesian,
 gripper, calibration, and diagnostic movement operations share a global
@@ -97,6 +104,10 @@ area and be prepared to remove motor power.
 - `POST /api/v1/calibration/zero` captures encoder offsets;
   `POST /api/v1/calibration/confirm` activates a saved calibration for the
   current run.
+- `POST /api/v1/motors/saved-position` saves the current M1–M6 positions;
+  `POST /api/v1/motors/saved-position/set` restores them after explicit
+  operator confirmation. `GET /api/v1/motors/saved-position` reports whether a
+  saved position is available.
 - `POST /api/v1/safety/stop` and `POST /api/v1/safety/reset` control the
   latched software stop.
 

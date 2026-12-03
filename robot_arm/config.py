@@ -11,10 +11,11 @@ from .kinematics import DH_PARAMETERS
 @dataclass(frozen=True)
 class RobotConfig:
     dh_parameters: tuple = DH_PARAMETERS
-    joint_gear_ratios: tuple[float, ...] = (13.5, 150.0, 150.0, 48.0 * 0.35, 67.82 * 0.35, 67.82 * 0.35)
-    motor_direction_signs: tuple[int, ...] = (1, 1, 1, 1, 1, 1)
-    max_joint_change_degrees: float = 60.0
+    joint_gear_ratios: tuple[float, ...] = (13.5, 150.0, 150.0, 48.0, 67.82 * 39.95/90, 67.82* 39.95/90)
+    motor_direction_signs: tuple[int, ...] = (1, 1, 1, -1, 1, 1)
+    max_joint_change_degrees: float = 200.0
     cartesian_joint_speed_degrees_per_second: float = 2.0
+    cartesian_wrist_joint_speed_degrees_per_second: float = 5.0
     motor_increment_defaults: tuple[int, ...] = (
         200,
         500,
@@ -32,7 +33,8 @@ class RobotConfig:
     can_bitrate: int = 500_000
     servo_channel: int = 15
     calibration_path: Path = Path("data/calibration.json")
-    mode: str = "simulation"
+    saved_motor_positions_path: Path = Path("data/saved_motor_positions.json")
+    mode: str = "hardware"
     web_host: str = "127.0.0.1"
     web_port: int = 5000
 
@@ -59,6 +61,8 @@ class RobotConfig:
             raise ValueError("The maximum joint change must be positive and finite")
         if not math.isfinite(self.cartesian_joint_speed_degrees_per_second) or self.cartesian_joint_speed_degrees_per_second <= 0:
             raise ValueError("The Cartesian joint speed must be positive and finite")
+        if not math.isfinite(self.cartesian_wrist_joint_speed_degrees_per_second) or self.cartesian_wrist_joint_speed_degrees_per_second <= 0:
+            raise ValueError("The Cartesian wrist joint speed must be positive and finite")
         if not (
             1 <= self.cartesian_increment_min_mm
             <= self.cartesian_increment_default_mm
@@ -118,6 +122,12 @@ class RobotConfig:
                     "data/calibration.json"
                     if mode == "hardware"
                     else "data/simulation-calibration.json",
+                )
+            ),
+            saved_motor_positions_path=Path(
+                os.getenv(
+                    "ROBOT_SAVED_MOTOR_POSITIONS_PATH",
+                    "data/saved_motor_positions.json",
                 )
             ),
         )

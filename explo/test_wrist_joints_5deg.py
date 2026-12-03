@@ -1,6 +1,11 @@
 """Prompted, low-speed 5-degree wrist direction check for configured hardware."""
 
 import asyncio
+from pathlib import Path
+import sys
+
+parent_dir = str(Path(__file__).resolve().parent.parent)
+sys.path.append(parent_dir)
 
 from robot_arm.config import RobotConfig
 from robot_arm.hardware.mks_can import MksCanArm
@@ -8,8 +13,8 @@ from robot_arm.kinematics.motor_mapping import motor_positions_for_joint_angles
 
 
 STEP_DEGREES = 45.0
-JOINT_SPEED_DEGREES_PER_SECOND = 10
-
+JOINT_SPEED_DEGREES_PER_SECOND = 1000
+JOINT_LIST = [5,6]
 
 def _motor_deltas(joint_number, config):
     joint_delta = [0.0] * 6
@@ -38,13 +43,14 @@ async def main():
         await arm.initialize()
         initialized = True
 
-        for joint_number in (5, 6):
+        for joint_number in JOINT_LIST:
+            motor_index = joint_number - 1
+            motor_id = motor_index + 1
             current_positions = await arm.read_positions()
             motor_deltas = _motor_deltas(joint_number, config)
             print(
                 f"J{joint_number} +{STEP_DEGREES:.1f} degrees maps to "
-                f"M5 {motor_deltas[4]:+.1f} and M6 {motor_deltas[5]:+.1f} "
-                "motor-shaft degrees."
+                f"M{motor_id} {motor_deltas[motor_index]:+.1f} motor-shaft degrees."
             )
             if input(f"Type MOVE J{joint_number} to make this step: ") != (
                 f"MOVE J{joint_number}"
@@ -55,16 +61,10 @@ async def main():
             try:
                 await asyncio.gather(
                     arm.move_motor_to(
-                        4,
-                        current_positions[4] + motor_deltas[4],
+                        motor_index,
+                        current_positions[motor_index] + motor_deltas[motor_index],
                         JOINT_SPEED_DEGREES_PER_SECOND
-                        * config.joint_gear_ratios[4],
-                    ),
-                    arm.move_motor_to(
-                        5,
-                        current_positions[5] + motor_deltas[5],
-                        JOINT_SPEED_DEGREES_PER_SECOND
-                        * config.joint_gear_ratios[5],
+                        * config.joint_gear_ratios[motor_index],
                     ),
                 )
             except BaseException as movement_error:
@@ -83,9 +83,8 @@ async def main():
 
             after_positions = await arm.read_positions()
             print(
-                f"Observed encoder changes: M5 "
-                f"{after_positions[4] - current_positions[4]:+.1f}, M6 "
-                f"{after_positions[5] - current_positions[5]:+.1f} degrees."
+                f"Observed encoder change: M{motor_id} "
+                f"{after_positions[motor_index] - current_positions[motor_index]:+.1f} degrees."
             )
             if joint_number == 5:
                 print(

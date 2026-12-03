@@ -16,6 +16,9 @@ class RobotWebTests(unittest.TestCase):
         config = RobotConfig(
             mode="simulation",
             calibration_path=Path(self.temporary_directory.name) / "calibration.json",
+            saved_motor_positions_path=(
+                Path(self.temporary_directory.name) / "saved_motor_positions.json"
+            ),
         )
         self.runtime = create_simulated_runtime(config)
         self.app = create_app(self.runtime)
@@ -36,15 +39,24 @@ class RobotWebTests(unittest.TestCase):
     def test_control_panel_order_and_compact_motor_grid(self):
         page = self.client.get("/").get_data(as_text=True)
         calibration = page.index("DH Zero Calibration")
-        approach = page.index("Gripper approach")
+        sequence = page.index("<h2>Gripper approach sequence</h2>")
+        approach = page.index("<h2>Gripper approach</h2>")
         tools = page.index("Tool controls (X, Y, Z)")
         motors = page.index("Single motor controls")
+        positions = page.index("Motor positions")
         visualizer = page.index("DH Robot Model &amp; Target Point")
         self.assertLess(calibration, tools)
+        self.assertLess(sequence, approach)
         self.assertLess(approach, tools)
         self.assertLess(tools, motors)
-        self.assertLess(motors, visualizer)
+        self.assertLess(motors, positions)
+        self.assertLess(positions, visualizer)
         self.assertIn('aria-label="Claw controls"', page)
+        self.assertIn('aria-label="Live motor positions"', page)
+        self.assertIn('id="save-motor-position-button"', page)
+        self.assertIn('id="set-saved-motor-position"', page)
+        self.assertIn('id="motor-units-6"', page)
+        self.assertIn('id="motor-degrees-7"', page)
         for field in (
             "approach-offset-x",
             "approach-offset-y",
@@ -56,9 +68,87 @@ class RobotWebTests(unittest.TestCase):
         ):
             self.assertIn(f'id="{field}"', page)
         self.assertIn("Direction values are normalized automatically", page)
+        self.assertIn('id="add-approach-command"', page)
+        self.assertIn('id="run-approach-sequence"', page)
+        self.assertIn('id="approach-sequence-status"', page)
+        self.assertIn('data-add-command="arm"', page)
+        self.assertIn('data-add-command="close-gripper"', page)
+        self.assertIn("Queue up to 10 commands", page)
 
         styles = self.client.get("/static/style.css").get_data(as_text=True)
         self.assertIn("grid-template-columns: repeat(3, minmax(0, 1fr))", styles)
+
+    def test_gripper_close_action_is_available_for_sequences(self):
+        angle_before = self.runtime.gripper.angle
+
+        response = self.client.post(
+            "/api/v1/gripper/close",
+            json={"additional_degrees": 10},
+            headers=self.csrf_headers,
+        )
+
+        self.assertEqual(response.status_code, 200, response.get_json())
+        self.assertEqual(self.runtime.gripper.angle, angle_before - 60)
+
+    def test_gripper_additional_close_movement_is_limited_to_ten_degrees(self):
+        response = self.client.post(
+            "/api/v1/gripper/close",
+            json={"additional_degrees": 11},
+            headers=self.csrf_headers,
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.runtime.gripper.angle, 90.0)
+
+    def test_motor_position_panel_reads_positions_without_calibration(self):
+        response = self.client.get("/motor-positions")
+        self.assertEqual(response.status_code, 200)
+        initial = response.get_json()
+        self.assertEqual(initial["motor_positions_units"], [0.0] * 6)
+        self.assertEqual(initial["motor_equivalent_degrees"], [0.0] * 6)
+        self.assertEqual(initial["gripper_commanded_degrees"], 90.0)
+
+        moved = self.client.post("/forward", headers=self.csrf_headers)
+        self.assertEqual(moved.status_code, 200)
+        updated = self.client.get("/motor-positions").get_json()
+        self.assertEqual(updated["motor_positions_units"][0], 200.0)
+        self.assertAlmostEqual(
+            updated["motor_equivalent_degrees"][0],
+            200 / self.runtime.config.joint_gear_ratios[0],
+        )
+
+    def test_saved_motor_position_can_be_restored_with_explicit_confirmation(self):
+        empty_status = self.client.get("/saved-motor-position")
+        self.assertEqual(empty_status.status_code, 200)
+        self.assertFalse(empty_status.get_json()["available"])
+
+        rejected = self.client.post(
+            "/set-saved-motor-position",
+            json={"operator_confirmed": False},
+            headers=self.csrf_headers,
+        )
+        self.assertEqual(rejected.status_code, 400)
+
+        saved = self.client.post(
+            "/save-motor-position",
+            headers=self.csrf_headers,
+        )
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(saved.get_json()["motor_positions_units"], [0.0] * 6)
+
+        moved = self.client.post("/forward", headers=self.csrf_headers)
+        self.assertEqual(moved.status_code, 200)
+        before_restore = self.client.get("/motor-positions").get_json()
+        self.assertEqual(before_restore["motor_positions_units"][0], 200.0)
+
+        restored = self.client.post(
+            "/set-saved-motor-position",
+            json={"operator_confirmed": True},
+            headers=self.csrf_headers,
+        )
+        self.assertEqual(restored.status_code, 200)
+        final_positions = self.client.get("/motor-positions").get_json()
+        self.assertEqual(final_positions["motor_positions_units"], [0.0] * 6)
 
     def test_xyz_increment_controls_keep_independent_values_after_refresh(self):
         response = self.client.post(
@@ -76,6 +166,75 @@ class RobotWebTests(unittest.TestCase):
             'id="cartesian-step-x" type="range" min="1" max="200" step="1" value="10"',
             page,
         )
+
+    def test_motor_degree_sliders_match_unit_increments_by_gear_ratio(self):
+        response = self.client.post(
+            "/increment?motor=1&value=150",
+            headers=self.csrf_headers,
+        )
+        self.assertEqual(response.status_code, 200)
+
+        page = self.client.get("/").get_data(as_text=True)
+        self.assertIn(
+            'id="increment-1" type="range" min="10" max="1215" step="1" value="150"',
+            page,
+        )
+        self.assertIn(
+            'id="degree-value-1">11.11°</output>',
+            page,
+        )
+        self.assertIn(
+            'id="degree-1" type="range" min="0.7407407407" max="90" step="any" '
+            'value="11.1111111111" data-gear-ratio="13.5"',
+            page,
+        )
+        for motor_id in range(1, 7):
+            with self.subTest(motor_id=motor_id):
+                self.assertRegex(
+                    page,
+                    rf'id="degree-{motor_id}" type="range"[^>]*max="90"',
+                )
+                self.assertRegex(
+                    page,
+                    rf'id="degree-number-{motor_id}" type="number"[^>]*max="90"',
+                )
+        self.assertIn(
+            'id="degree-number-1" type="number" min="0.7407407407" max="90"',
+            page,
+        )
+
+        maximum_increment = 1215
+        response = self.client.post(
+            f"/increment?motor=1&value={maximum_increment}",
+            headers=self.csrf_headers,
+        )
+        self.assertEqual(response.status_code, 200)
+        page = self.client.get("/").get_data(as_text=True)
+        self.assertIn('id="degree-value-1">90.00°</output>', page)
+        self.assertIn(
+            'id="degree-number-1" type="number" min="0.7407407407" '
+            'max="90" step="any" value="90.00"',
+            page,
+        )
+
+    def test_all_arm_motors_accept_increments_through_90_degrees(self):
+        for motor_id, gear_ratio in enumerate(
+            self.runtime.config.joint_gear_ratios,
+            start=1,
+        ):
+            maximum_increment = math.ceil(90 * gear_ratio)
+            with self.subTest(motor_id=motor_id):
+                response = self.client.post(
+                    f"/increment?motor={motor_id}&value={maximum_increment}",
+                    headers=self.csrf_headers,
+                )
+                self.assertEqual(response.status_code, 200)
+
+        response = self.client.post(
+            "/increment?motor=1&value=1216",
+            headers=self.csrf_headers,
+        )
+        self.assertEqual(response.status_code, 400)
 
     def test_legacy_action_paths_reject_get_and_require_csrf_for_post(self):
         for path in ("/forward", "/stop", "/calibrate-zero"):

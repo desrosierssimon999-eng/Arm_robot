@@ -16,7 +16,12 @@
         <div class="tool-and-calibration-controls">
             <section class="visual-card calibration-card" aria-label="DH zero calibration">
                 <h2>DH Zero Calibration</h2>
-                <button class="visual-button secondary" type="button" onclick="calibrateZeroPose()">Capture DH zero</button>
+                <div class="calibration-actions">
+                    <button class="visual-button secondary" type="button" onclick="calibrateZeroPose()">Capture DH zero</button>
+                    <button class="visual-button secondary" id="save-motor-position-button" type="button" onclick="saveCurrentMotorPosition()">Save position</button>
+                    <button class="visual-button" id="set-saved-motor-position" type="button" onclick="setSavedMotorPosition()" disabled>Set saved position</button>
+                </div>
+                <p class="pose-status" id="saved-motor-position-status" role="status">Checking for a saved motor position…</p>
                 {% if calibration.state == 'confirmation_required' %}
                 <p class="pose-status" id="pose-status" role="status">A saved calibration is available but is not active. Verify the arm is at its mechanical DH zero before confirming it for this run.</p>
                 <button class="visual-button" id="confirm-calibration-button" type="button" onclick="confirmSavedCalibration()">Confirm saved calibration for this run</button>
@@ -27,6 +32,51 @@
                 {% endif %}
             </section>
             <div class="tool-control-stack">
+            <section class="visual-card approach-sequence-panel" aria-label="Gripper approach sequence">
+                <div class="approach-sequence-heading">
+                    <h2>Gripper approach sequence</h2>
+                    <div class="sequence-add-control">
+                        <button class="visual-button secondary sequence-add-button" id="add-approach-command" type="button" aria-label="Add command" aria-controls="approach-sequence-add-menu" aria-expanded="false" title="Add command">+</button>
+                        <div class="sequence-add-menu" id="approach-sequence-add-menu" role="group" aria-label="Choose command type" hidden>
+                            <button class="visual-button secondary" type="button" data-add-command="arm">Move arms</button>
+                            <button class="visual-button secondary" type="button" data-add-command="close-gripper">Close gripper</button>
+                        </div>
+                    </div>
+                </div>
+                <p class="control-hint">Queue up to 10 commands. Choose whether each added step moves the arms or closes the gripper. Arm offsets are relative to the live tool position at each step; commands run in order with a 1-second pause between them.</p>
+                <div class="approach-sequence-commands" id="approach-sequence-commands">
+                    <div class="approach-sequence-command" data-command-type="arm">
+                        <span class="sequence-command-number" aria-hidden="true">1</span>
+                        <div class="approach-sequence-command-content">
+                            <h3 class="sequence-action-title">Move arms</h3>
+                            <div class="approach-sequence-arm-fields">
+                                <div>
+                                    <h4>Position offset (mm)</h4>
+                                    <div class="approach-vector-grid">
+                                        <label>ΔX<input type="number" step="any" value="0" data-field="offset-x" required></label>
+                                        <label>ΔY<input type="number" step="any" value="0" data-field="offset-y" required></label>
+                                        <label>ΔZ<input type="number" step="any" value="0" data-field="offset-z" required></label>
+                                    </div>
+                                </div>
+                                <div>
+                                    <h4>Gripper +Z direction (base XYZ)</h4>
+                                    <div class="approach-vector-grid">
+                                        <label>X<input type="number" step="any" value="0" data-field="direction-x" required></label>
+                                        <label>Y<input type="number" step="any" value="0" data-field="direction-y" required></label>
+                                        <label>Z<input type="number" step="any" value="1" data-field="direction-z" required></label>
+                                    </div>
+                                </div>
+                                <label class="approach-roll-control">Roll around direction (°)<input type="number" step="any" value="0" data-field="roll-degrees" required></label>
+                            </div>
+                        </div>
+                        <button class="visual-button secondary sequence-remove-button" type="button" aria-label="Remove command 1" title="Remove command" hidden>−</button>
+                    </div>
+                </div>
+                <div class="approach-actions">
+                    <button class="visual-button" id="run-approach-sequence" type="button">Run sequence</button>
+                </div>
+                <p class="target-status" id="approach-sequence-status" role="status" aria-live="polite">1 command ready.</p>
+            </section>
             <section class="visual-card approach-panel" aria-label="Gripper approach tool">
                 <h2>Gripper approach</h2>
                 <p class="control-hint">Enter relative XYZ offsets from the gripper tip’s current position and the desired direction of the gripper’s local +Z axis, both in the robot base frame. Direction values are normalized automatically. Choose a roll angle in degrees around that direction; positive values follow the right-hand rule, and 0° uses the automatic reference. Preview or apply respects the {{ max_joint_change_degrees|int }}° per-joint limit.</p>
@@ -95,6 +145,7 @@
         </div>
         <section class="manual-controls" aria-label="Single motor controls">
             <h2>Single motor controls</h2>
+            <p class="control-hint">Arm-joint increments can be set up to {{ joint_increment_max_degrees }}°. Large increments can cause substantial movement; clear the workspace before jogging.</p>
             <div class="manual-control-layout">
                 <section class="joint-controls-grid" aria-label="Joint motor controls">
         <!-- Motor 1 -->
@@ -107,7 +158,10 @@
             <label class="speed-control" for="speed-1"><span>Speed</span><output id="speed-value-1">{{ speed_percent['motor1'] }}%</output></label>
             <input class="speed-slider" id="speed-1" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor1'] }}" aria-label="Motor 1 speed" oninput="updateSpeedLabel(1, this.value)" onchange="setSpeed(1, this.value)">
             <label class="increment-control" for="increment-1"><span>Increment</span><output id="increment-value-1">{{ increments['motor1'] }} units</output></label>
-            <input class="increment-slider" id="increment-1" type="range" min="10" max="200" step="10" value="{{ increments['motor1'] }}" aria-label="Motor 1 increment per press" oninput="updateIncrementLabel(1, this.value)" onchange="setIncrement(1, this.value)">
+            <input class="increment-slider" id="increment-1" type="range" min="{{ motor_increment_limits['motor1']['min'] }}" max="{{ motor_increment_limits['motor1']['max'] }}" step="{{ motor_increment_limits['motor1']['step'] }}" value="{{ increments['motor1'] }}" aria-label="Motor 1 increment per press" oninput="updateIncrementLabel(1, this.value)" onchange="setIncrement(1, this.value)">
+            <label class="increment-control" for="degree-1"><span>Joint increment</span><output id="degree-value-1">{{ '%.2f'|format(increments['motor1'] / joint_gear_ratios[0]) }}°</output></label>
+            <input class="degree-slider" id="degree-1" type="range" min="{{ '%.10f'|format(motor_increment_limits['motor1']['min'] / joint_gear_ratios[0]) }}" max="{{ joint_increment_max_degrees }}" step="any" value="{{ '%.10f'|format(increments['motor1'] / joint_gear_ratios[0]) }}" data-gear-ratio="{{ joint_gear_ratios[0] }}" aria-label="Motor 1 joint increment in degrees" oninput="updateMotorIncrementFromDegrees(1, this.value)" onchange="setIncrementFromDegrees(1, true)">
+            <label class="degree-number-control" for="degree-number-1"><span>Set degrees</span><input class="degree-number" id="degree-number-1" type="number" min="{{ '%.10f'|format(motor_increment_limits['motor1']['min'] / joint_gear_ratios[0]) }}" max="{{ joint_increment_max_degrees }}" step="any" value="{{ '%.2f'|format(increments['motor1'] / joint_gear_ratios[0]) }}" aria-label="Set motor 1 joint increment in degrees" oninput="updateMotorIncrementFromDegrees(1, this.value, false)" onchange="setIncrementFromDegrees(1)"></label>
         </div>
         
         <!-- Motor 2 -->
@@ -120,7 +174,10 @@
             <label class="speed-control" for="speed-2"><span>Speed</span><output id="speed-value-2">{{ speed_percent['motor2'] }}%</output></label>
             <input class="speed-slider" id="speed-2" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor2'] }}" aria-label="Motor 2 speed" oninput="updateSpeedLabel(2, this.value)" onchange="setSpeed(2, this.value)">
             <label class="increment-control" for="increment-2"><span>Increment</span><output id="increment-value-2">{{ increments['motor2'] }} units</output></label>
-            <input class="increment-slider" id="increment-2" type="range" min="10" max="500" step="10" value="{{ increments['motor2'] }}" aria-label="Motor 2 increment per press" oninput="updateIncrementLabel(2, this.value)" onchange="setIncrement(2, this.value)">
+            <input class="increment-slider" id="increment-2" type="range" min="{{ motor_increment_limits['motor2']['min'] }}" max="{{ motor_increment_limits['motor2']['max'] }}" step="{{ motor_increment_limits['motor2']['step'] }}" value="{{ increments['motor2'] }}" aria-label="Motor 2 increment per press" oninput="updateIncrementLabel(2, this.value)" onchange="setIncrement(2, this.value)">
+            <label class="increment-control" for="degree-2"><span>Joint increment</span><output id="degree-value-2">{{ '%.2f'|format(increments['motor2'] / joint_gear_ratios[1]) }}°</output></label>
+            <input class="degree-slider" id="degree-2" type="range" min="{{ '%.10f'|format(motor_increment_limits['motor2']['min'] / joint_gear_ratios[1]) }}" max="{{ joint_increment_max_degrees }}" step="any" value="{{ '%.10f'|format(increments['motor2'] / joint_gear_ratios[1]) }}" data-gear-ratio="{{ joint_gear_ratios[1] }}" aria-label="Motor 2 joint increment in degrees" oninput="updateMotorIncrementFromDegrees(2, this.value)" onchange="setIncrementFromDegrees(2, true)">
+            <label class="degree-number-control" for="degree-number-2"><span>Set degrees</span><input class="degree-number" id="degree-number-2" type="number" min="{{ '%.10f'|format(motor_increment_limits['motor2']['min'] / joint_gear_ratios[1]) }}" max="{{ joint_increment_max_degrees }}" step="any" value="{{ '%.2f'|format(increments['motor2'] / joint_gear_ratios[1]) }}" aria-label="Set motor 2 joint increment in degrees" oninput="updateMotorIncrementFromDegrees(2, this.value, false)" onchange="setIncrementFromDegrees(2)"></label>
         </div>
 
         <!-- Motor 3 -->
@@ -133,7 +190,10 @@
             <label class="speed-control" for="speed-3"><span>Speed</span><output id="speed-value-3">{{ speed_percent['motor3'] }}%</output></label>
             <input class="speed-slider" id="speed-3" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor3'] }}" aria-label="Motor 3 speed" oninput="updateSpeedLabel(3, this.value)" onchange="setSpeed(3, this.value)">
             <label class="increment-control" for="increment-3"><span>Increment</span><output id="increment-value-3">{{ increments['motor3'] }} units</output></label>
-            <input class="increment-slider" id="increment-3" type="range" min="10" max="400" step="10" value="{{ increments['motor3'] }}" aria-label="Motor 3 increment per press" oninput="updateIncrementLabel(3, this.value)" onchange="setIncrement(3, this.value)">
+            <input class="increment-slider" id="increment-3" type="range" min="{{ motor_increment_limits['motor3']['min'] }}" max="{{ motor_increment_limits['motor3']['max'] }}" step="{{ motor_increment_limits['motor3']['step'] }}" value="{{ increments['motor3'] }}" aria-label="Motor 3 increment per press" oninput="updateIncrementLabel(3, this.value)" onchange="setIncrement(3, this.value)">
+            <label class="increment-control" for="degree-3"><span>Joint increment</span><output id="degree-value-3">{{ '%.2f'|format(increments['motor3'] / joint_gear_ratios[2]) }}°</output></label>
+            <input class="degree-slider" id="degree-3" type="range" min="{{ '%.10f'|format(motor_increment_limits['motor3']['min'] / joint_gear_ratios[2]) }}" max="{{ joint_increment_max_degrees }}" step="any" value="{{ '%.10f'|format(increments['motor3'] / joint_gear_ratios[2]) }}" data-gear-ratio="{{ joint_gear_ratios[2] }}" aria-label="Motor 3 joint increment in degrees" oninput="updateMotorIncrementFromDegrees(3, this.value)" onchange="setIncrementFromDegrees(3, true)">
+            <label class="degree-number-control" for="degree-number-3"><span>Set degrees</span><input class="degree-number" id="degree-number-3" type="number" min="{{ '%.10f'|format(motor_increment_limits['motor3']['min'] / joint_gear_ratios[2]) }}" max="{{ joint_increment_max_degrees }}" step="any" value="{{ '%.2f'|format(increments['motor3'] / joint_gear_ratios[2]) }}" aria-label="Set motor 3 joint increment in degrees" oninput="updateMotorIncrementFromDegrees(3, this.value, false)" onchange="setIncrementFromDegrees(3)"></label>
         </div>
         
         <!-- Motor 4 -->
@@ -146,7 +206,10 @@
             <label class="speed-control" for="speed-4"><span>Speed</span><output id="speed-value-4">{{ speed_percent['motor4'] }}%</output></label>
             <input class="speed-slider" id="speed-4" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor4'] }}" aria-label="Motor 4 speed" oninput="updateSpeedLabel(4, this.value)" onchange="setSpeed(4, this.value)">
             <label class="increment-control" for="increment-4"><span>Increment</span><output id="increment-value-4">{{ increments['motor4'] }} units</output></label>
-            <input class="increment-slider" id="increment-4" type="range" min="10" max="200" step="10" value="{{ increments['motor4'] }}" aria-label="Motor 4 increment per press" oninput="updateIncrementLabel(4, this.value)" onchange="setIncrement(4, this.value)">
+            <input class="increment-slider" id="increment-4" type="range" min="{{ motor_increment_limits['motor4']['min'] }}" max="{{ motor_increment_limits['motor4']['max'] }}" step="{{ motor_increment_limits['motor4']['step'] }}" value="{{ increments['motor4'] }}" aria-label="Motor 4 increment per press" oninput="updateIncrementLabel(4, this.value)" onchange="setIncrement(4, this.value)">
+            <label class="increment-control" for="degree-4"><span>Joint increment</span><output id="degree-value-4">{{ '%.2f'|format(increments['motor4'] / joint_gear_ratios[3]) }}°</output></label>
+            <input class="degree-slider" id="degree-4" type="range" min="{{ '%.10f'|format(motor_increment_limits['motor4']['min'] / joint_gear_ratios[3]) }}" max="{{ joint_increment_max_degrees }}" step="any" value="{{ '%.10f'|format(increments['motor4'] / joint_gear_ratios[3]) }}" data-gear-ratio="{{ joint_gear_ratios[3] }}" aria-label="Motor 4 joint increment in degrees" oninput="updateMotorIncrementFromDegrees(4, this.value)" onchange="setIncrementFromDegrees(4, true)">
+            <label class="degree-number-control" for="degree-number-4"><span>Set degrees</span><input class="degree-number" id="degree-number-4" type="number" min="{{ '%.10f'|format(motor_increment_limits['motor4']['min'] / joint_gear_ratios[3]) }}" max="{{ joint_increment_max_degrees }}" step="any" value="{{ '%.2f'|format(increments['motor4'] / joint_gear_ratios[3]) }}" aria-label="Set motor 4 joint increment in degrees" oninput="updateMotorIncrementFromDegrees(4, this.value, false)" onchange="setIncrementFromDegrees(4)"></label>
         </div>
 
         <!-- Angle 5 -->
@@ -159,7 +222,10 @@
             <label class="speed-control" for="speed-5"><span>Speed</span><output id="speed-value-5">{{ speed_percent['motor5'] }}%</output></label>
             <input class="speed-slider" id="speed-5" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor5'] }}" aria-label="Angle 5 speed" oninput="updateSpeedLabel(5, this.value)" onchange="setSpeed(5, this.value)">
             <label class="increment-control" for="increment-5"><span>Increment</span><output id="increment-value-5">{{ increments['motor5'] }} units</output></label>
-            <input class="increment-slider" id="increment-5" type="range" min="10" max="250" step="10" value="{{ increments['motor5'] }}" aria-label="Angle 5 increment per press" oninput="updateIncrementLabel(5, this.value)" onchange="setIncrement(5, this.value)">
+            <input class="increment-slider" id="increment-5" type="range" min="{{ motor_increment_limits['motor5']['min'] }}" max="{{ motor_increment_limits['motor5']['max'] }}" step="{{ motor_increment_limits['motor5']['step'] }}" value="{{ increments['motor5'] }}" aria-label="Angle 5 increment per press" oninput="updateIncrementLabel(5, this.value)" onchange="setIncrement(5, this.value)">
+            <label class="increment-control" for="degree-5"><span>Joint increment</span><output id="degree-value-5">{{ '%.2f'|format(increments['motor5'] / joint_gear_ratios[4]) }}°</output></label>
+            <input class="degree-slider" id="degree-5" type="range" min="{{ '%.10f'|format(motor_increment_limits['motor5']['min'] / joint_gear_ratios[4]) }}" max="{{ joint_increment_max_degrees }}" step="any" value="{{ '%.10f'|format(increments['motor5'] / joint_gear_ratios[4]) }}" data-gear-ratio="{{ joint_gear_ratios[4] }}" aria-label="Angle 5 joint increment in degrees" oninput="updateMotorIncrementFromDegrees(5, this.value)" onchange="setIncrementFromDegrees(5, true)">
+            <label class="degree-number-control" for="degree-number-5"><span>Set degrees</span><input class="degree-number" id="degree-number-5" type="number" min="{{ '%.10f'|format(motor_increment_limits['motor5']['min'] / joint_gear_ratios[4]) }}" max="{{ joint_increment_max_degrees }}" step="any" value="{{ '%.2f'|format(increments['motor5'] / joint_gear_ratios[4]) }}" aria-label="Set angle 5 increment in degrees" oninput="updateMotorIncrementFromDegrees(5, this.value, false)" onchange="setIncrementFromDegrees(5)"></label>
         </div>
         
         <!-- Angle 6 -->
@@ -172,7 +238,10 @@
             <label class="speed-control" for="speed-6"><span>Speed</span><output id="speed-value-6">{{ speed_percent['motor6'] }}%</output></label>
             <input class="speed-slider" id="speed-6" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor6'] }}" aria-label="Angle 6 speed" oninput="updateSpeedLabel(6, this.value)" onchange="setSpeed(6, this.value)">
             <label class="increment-control" for="increment-6"><span>Increment</span><output id="increment-value-6">{{ increments['motor6'] }} units</output></label>
-            <input class="increment-slider" id="increment-6" type="range" min="10" max="250" step="10" value="{{ increments['motor6'] }}" aria-label="Angle 6 increment per press" oninput="updateIncrementLabel(6, this.value)" onchange="setIncrement(6, this.value)">
+            <input class="increment-slider" id="increment-6" type="range" min="{{ motor_increment_limits['motor6']['min'] }}" max="{{ motor_increment_limits['motor6']['max'] }}" step="{{ motor_increment_limits['motor6']['step'] }}" value="{{ increments['motor6'] }}" aria-label="Angle 6 increment per press" oninput="updateIncrementLabel(6, this.value)" onchange="setIncrement(6, this.value)">
+            <label class="increment-control" for="degree-6"><span>Joint increment</span><output id="degree-value-6">{{ '%.2f'|format(increments['motor6'] / joint_gear_ratios[5]) }}°</output></label>
+            <input class="degree-slider" id="degree-6" type="range" min="{{ '%.10f'|format(motor_increment_limits['motor6']['min'] / joint_gear_ratios[5]) }}" max="{{ joint_increment_max_degrees }}" step="any" value="{{ '%.10f'|format(increments['motor6'] / joint_gear_ratios[5]) }}" data-gear-ratio="{{ joint_gear_ratios[5] }}" aria-label="Angle 6 joint increment in degrees" oninput="updateMotorIncrementFromDegrees(6, this.value)" onchange="setIncrementFromDegrees(6, true)">
+            <label class="degree-number-control" for="degree-number-6"><span>Set degrees</span><input class="degree-number" id="degree-number-6" type="number" min="{{ '%.10f'|format(motor_increment_limits['motor6']['min'] / joint_gear_ratios[5]) }}" max="{{ joint_increment_max_degrees }}" step="any" value="{{ '%.2f'|format(increments['motor6'] / joint_gear_ratios[5]) }}" aria-label="Set angle 6 increment in degrees" oninput="updateMotorIncrementFromDegrees(6, this.value, false)" onchange="setIncrementFromDegrees(6)"></label>
         </div>
 
                 </section>
@@ -190,6 +259,35 @@
                     </div>
                 </section>
             </div>
+        </section>
+
+        <section class="visual-card" aria-label="Live motor positions">
+            <div class="visual-heading">
+                <h2>Motor positions</h2>
+                <button class="visual-button secondary" type="button" onclick="loadMotorPositions()">Refresh positions</button>
+            </div>
+            <p class="control-hint">Units are the current MKS user positions. Converted degrees apply the configured motor direction and gear ratio. M5 and M6 form a differential wrist pair, so their individual values are motor contributions. The claw angle is commanded, not measured.</p>
+            <div class="segment-table-scroll">
+                <table class="segment-table motor-position-table">
+                    <thead>
+                        <tr>
+                            <th scope="col">Motor</th>
+                            <th scope="col">Position (units)</th>
+                            <th scope="col">Converted position (°)</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr><th scope="row">M1</th><td id="motor-units-1">—</td><td id="motor-degrees-1">—</td></tr>
+                        <tr><th scope="row">M2</th><td id="motor-units-2">—</td><td id="motor-degrees-2">—</td></tr>
+                        <tr><th scope="row">M3</th><td id="motor-units-3">—</td><td id="motor-degrees-3">—</td></tr>
+                        <tr><th scope="row">M4</th><td id="motor-units-4">—</td><td id="motor-degrees-4">—</td></tr>
+                        <tr><th scope="row">M5</th><td id="motor-units-5">—</td><td id="motor-degrees-5">—</td></tr>
+                        <tr><th scope="row">M6</th><td id="motor-units-6">—</td><td id="motor-degrees-6">—</td></tr>
+                        <tr><th scope="row">M7 · Claw</th><td>Not available</td><td id="motor-degrees-7">—</td></tr>
+                    </tbody>
+                </table>
+            </div>
+            <p class="pose-status" id="motor-position-status" role="status">Waiting for the first position read.</p>
         </section>
 
         <section class="visual-card" aria-label="Robot visualizer">

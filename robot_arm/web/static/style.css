@@ -38,6 +38,15 @@
             flex-direction: column;
             gap: 10px;
         }
+        .calibration-actions {
+            display: grid;
+            gap: 8px;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        .calibration-actions button {
+            font-size: 13px;
+            padding: 8px 6px;
+        }
         .calibration-card h2,
         .cartesian-panel h2,
         .manual-controls h2 {
@@ -106,6 +115,90 @@
             cursor: not-allowed;
             opacity: 0.55;
         }
+        .approach-sequence-heading {
+            align-items: center;
+            display: flex;
+            justify-content: space-between;
+            gap: 8px;
+            position: relative;
+        }
+        .approach-sequence-heading h2 { font-size: 17px; }
+        .sequence-add-control { position: relative; }
+        .sequence-add-button {
+            flex: none;
+            font-size: 22px;
+            line-height: 1;
+            padding: 6px 11px;
+        }
+        .sequence-add-menu {
+            background: #ffffff;
+            border: 1px solid #e5e5ea;
+            border-radius: 8px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.12);
+            display: grid;
+            gap: 6px;
+            min-width: 150px;
+            padding: 8px;
+            position: absolute;
+            right: 0;
+            top: calc(100% + 4px);
+            z-index: 2;
+        }
+        .sequence-add-menu[hidden],
+        .approach-sequence-arm-fields[hidden] { display: none; }
+        .sequence-add-menu button { text-align: left; }
+        .sequence-add-button:disabled,
+        .sequence-remove-button:disabled {
+            cursor: not-allowed;
+            opacity: 0.55;
+        }
+        .approach-sequence-commands {
+            display: grid;
+            gap: 8px;
+            margin-top: 12px;
+        }
+        .approach-sequence-command {
+            align-items: center;
+            border: 1px solid #e5e5ea;
+            border-radius: 10px;
+            display: grid;
+            gap: 8px;
+            grid-template-columns: auto minmax(0, 1fr) auto;
+            padding: 8px;
+        }
+        .approach-sequence-command h3 {
+            font-size: 13px;
+            margin-bottom: 6px;
+        }
+        .approach-sequence-command h4 {
+            font-size: 11px;
+            margin-bottom: 5px;
+        }
+        .approach-sequence-arm-fields {
+            align-items: end;
+            display: grid;
+            gap: 8px;
+            grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(100px, 0.6fr);
+        }
+        .approach-sequence-command .approach-vector-grid { gap: 4px; }
+        .approach-sequence-command .approach-vector-grid label,
+        .approach-sequence-command .approach-roll-control { font-size: 11px; }
+        .approach-sequence-command .approach-vector-grid input,
+        .approach-sequence-command .approach-roll-control input { padding: 7px 5px; }
+        .sequence-command-number {
+            align-self: center;
+            color: #636366;
+            font-size: 13px;
+            font-weight: 700;
+        }
+        .sequence-remove-button {
+            flex: none;
+            font-size: 18px;
+            line-height: 1;
+            padding: 6px 10px;
+        }
+        .approach-sequence-command input:disabled { background: #f2f2f7; }
+        .approach-sequence-command-content { min-width: 0; }
         .tool-jog-grid {
             display: grid;
             grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -144,8 +237,24 @@
             font-size: 12px;
             margin-top: 8px;
         }
+        .degree-number-control {
+            align-items: center;
+            display: flex;
+            font-size: 12px;
+            font-weight: 600;
+            justify-content: space-between;
+            margin-top: 8px;
+        }
+        .degree-number {
+            border: 1px solid #c7c7cc;
+            border-radius: 6px;
+            font: inherit;
+            padding: 5px 7px;
+            width: 90px;
+        }
         .compact-control-card .speed-slider,
-        .compact-control-card .increment-slider {
+        .compact-control-card .increment-slider,
+        .compact-control-card .degree-slider {
             margin-top: 4px;
         }
         .control-hint {
@@ -320,6 +429,11 @@
             .tool-and-calibration-controls,
             .manual-control-layout { grid-template-columns: 1fr; }
             .approach-fields { grid-template-columns: 1fr; }
+            .approach-sequence-arm-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            .approach-sequence-command .approach-roll-control {
+                grid-column: 1 / -1;
+                max-width: none;
+            }
             .joint-controls-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
             .tool-jog-grid { grid-template-columns: 1fr; }
             .visual-grid { grid-template-columns: 1fr; }
@@ -359,7 +473,7 @@
             font-size: 14px;
             font-weight: 600;
         }
-        .speed-slider, .increment-slider {
+        .speed-slider, .increment-slider, .degree-slider {
             width: 100%;
             margin-top: 8px;
             accent-color: #007aff;

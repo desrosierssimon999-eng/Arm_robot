@@ -35,9 +35,128 @@ async function postAction(url, body = {}) {
     }
 }
 
+async function loadSavedMotorPositionStatus() {
+    const status = document.getElementById('saved-motor-position-status');
+    const setButton = document.getElementById('set-saved-motor-position');
+    setButton.disabled = true;
+    try {
+        const response = await fetch('/saved-motor-position');
+        const result = await response.json();
+        if (!response.ok) {
+            throw new Error(result.error || 'Unable to read saved motor position');
+        }
+        setButton.disabled = !result.available;
+        status.textContent = result.available
+            ? `Saved arm position from ${new Date(result.saved_at).toLocaleString()}.`
+            : 'No saved arm position. Save the current position first.';
+    } catch (error) {
+        status.textContent = `Unable to read saved arm position: ${error.message}`;
+    }
+}
+
+async function saveCurrentMotorPosition() {
+    const saveButton = document.getElementById('save-motor-position-button');
+    const status = document.getElementById('saved-motor-position-status');
+    if (!window.confirm(
+        'Save the current measured positions of arm motors M1–M6? This replaces the previous saved position.'
+    )) {
+        return;
+    }
+
+    saveButton.disabled = true;
+    try {
+        const response = await postRequest('/save-motor-position');
+        const result = await response.json();
+        if (!response.ok) {
+            throw new Error(result.error || 'Unable to save motor position');
+        }
+        status.textContent =
+            `Saved arm position from ${new Date(result.saved_at).toLocaleString()}.`;
+        document.getElementById('set-saved-motor-position').disabled = false;
+    } catch (error) {
+        status.textContent = `Unable to save arm position: ${error.message}`;
+    } finally {
+        saveButton.disabled = false;
+    }
+}
+
+async function setSavedMotorPosition() {
+    const setButton = document.getElementById('set-saved-motor-position');
+    const status = document.getElementById('saved-motor-position-status');
+    if (setButton.disabled || !window.confirm(
+        'Move all six arm motors to the saved absolute position? Check that the entire arm path is clear. The claw is not included.'
+    )) {
+        return;
+    }
+
+    setButton.disabled = true;
+    status.textContent = 'Moving arm motors to the saved position…';
+    try {
+        const response = await postRequest('/set-saved-motor-position', {
+            operator_confirmed: true
+        });
+        const result = await response.json();
+        if (!response.ok) {
+            throw new Error(result.error || 'Unable to set saved motor position');
+        }
+        status.textContent = 'Arm motors reached the saved position.';
+        await loadMotorPositions();
+    } catch (error) {
+        status.textContent = `Unable to set saved arm position: ${error.message}`;
+    } finally {
+        await loadSavedMotorPositionStatus();
+    }
+}
+
 function updateSpeedLabel(motorId, value) {
             document.getElementById('speed-value-' + motorId).value = value + '%';
         }
+
+        let motorPositionReadInProgress = false;
+        async function loadMotorPositions() {
+            if (motorPositionReadInProgress) {
+                return;
+            }
+            motorPositionReadInProgress = true;
+            const status = document.getElementById('motor-position-status');
+            try {
+                const response = await fetch('/motor-positions');
+                const result = await response.json();
+                if (!response.ok) {
+                    throw new Error(result.error || 'Unable to read motor positions');
+                }
+                if (
+                    !Array.isArray(result.motor_positions_units) ||
+                    result.motor_positions_units.length !== 6 ||
+                    !Array.isArray(result.motor_equivalent_degrees) ||
+                    result.motor_equivalent_degrees.length !== 6 ||
+                    !Number.isFinite(Number(result.gripper_commanded_degrees))
+                ) {
+                    throw new Error('Motor position response has an invalid shape');
+                }
+
+                for (let index = 0; index < 6; index++) {
+                    const units = Number(result.motor_positions_units[index]);
+                    const degrees = Number(result.motor_equivalent_degrees[index]);
+                    if (!Number.isFinite(units) || !Number.isFinite(degrees)) {
+                        throw new Error(`Motor ${index + 1} position is not finite`);
+                    }
+                    document.getElementById(`motor-units-${index + 1}`).textContent =
+                        units.toFixed(2);
+                    document.getElementById(`motor-degrees-${index + 1}`).textContent =
+                        `${degrees.toFixed(2)}°`;
+                }
+                document.getElementById('motor-degrees-7').textContent =
+                    `${Number(result.gripper_commanded_degrees).toFixed(1)}° (commanded)`;
+                status.textContent =
+                    `Updated ${new Date().toLocaleTimeString()}.`;
+            } catch (error) {
+                status.textContent = `Unable to read motor positions: ${error.message}`;
+            } finally {
+                motorPositionReadInProgress = false;
+            }
+        }
+
         function setSpeed(motorId, value) {
             postRequest('/speed?motor=' + motorId + '&value=' + value)
                 .then(response => {
@@ -47,9 +166,94 @@ function updateSpeedLabel(motorId, value) {
                 })
                 .catch(error => alert('Unable to update speed: ' + error.message));
         }
-        function updateIncrementLabel(motorId, value) {
-            const unit = motorId === 7 ? '°' : ' units';
-            document.getElementById('increment-value-' + motorId).value = value + unit;
+        function updateIncrementLabel(motorId, value, updateDegreeInput = true) {
+            const incrementLabel = document.getElementById('increment-value-' + motorId);
+            if (motorId === 7) {
+                incrementLabel.value = value + '°';
+                return;
+            }
+
+            incrementLabel.value = value + ' units';
+            const degreeSlider = document.getElementById('degree-' + motorId);
+            const ratio = Number(degreeSlider.dataset.gearRatio);
+            const degrees = Math.min(Number(degreeSlider.max), Number(value) / ratio);
+            degreeSlider.value = String(degrees);
+            document.getElementById('degree-value-' + motorId).value =
+                degrees.toFixed(2) + '°';
+            const degreeInput = document.getElementById('degree-number-' + motorId);
+            if (updateDegreeInput) {
+                degreeInput.value = degrees.toFixed(2);
+            }
+        }
+        function updateMotorIncrementFromDegrees(
+            motorId,
+            value,
+            updateDegreeInput = true
+        ) {
+            if (String(value).trim() === '' || !Number.isFinite(Number(value))) {
+                return;
+            }
+
+            const incrementSlider = document.getElementById('increment-' + motorId);
+            const degreeSlider = document.getElementById('degree-' + motorId);
+            const ratio = Number(
+                degreeSlider.dataset.gearRatio
+            );
+            const minimum = Number(incrementSlider.min);
+            const maximum = Number(incrementSlider.max);
+            const step = Number(incrementSlider.step);
+            const minimumDegrees = minimum / ratio;
+            const requestedDegrees = Math.min(
+                Number(degreeSlider.max),
+                Math.max(minimumDegrees, Number(value))
+            );
+            const requestedIncrement = requestedDegrees * ratio;
+            const increment = Math.min(
+                maximum,
+                Math.max(
+                    minimum,
+                    minimum + Math.round((requestedIncrement - minimum) / step) * step
+                )
+            );
+            incrementSlider.value = String(increment);
+            updateIncrementLabel(
+                motorId,
+                incrementSlider.value,
+                updateDegreeInput
+            );
+        }
+        function setIncrementFromDegrees(motorId, fromSlider = false) {
+            const degreeInput = document.getElementById('degree-number-' + motorId);
+            if (!fromSlider && (
+                degreeInput.value.trim() === '' ||
+                !Number.isFinite(Number(degreeInput.value))
+            )) {
+                alert('Enter a valid degree increment before saving.');
+                return;
+            }
+            if (!fromSlider) {
+                updateMotorIncrementFromDegrees(motorId, degreeInput.value);
+            }
+            setIncrement(
+                motorId,
+                document.getElementById('increment-' + motorId).value
+            );
+        }
+        function initializeMotorDegreeSliders() {
+            for (let motorId = 1; motorId <= 6; motorId++) {
+                const incrementSlider = document.getElementById('increment-' + motorId);
+                const degreeSlider = document.getElementById('degree-' + motorId);
+                const ratio = Number(degreeSlider.dataset.gearRatio);
+                degreeSlider.min = String(Number(incrementSlider.min) / ratio);
+                degreeSlider.step = 'any';
+                const degreeInput = document.getElementById(
+                    'degree-number-' + motorId
+                );
+                degreeInput.min = degreeSlider.min;
+                degreeInput.max = degreeSlider.max;
+                degreeInput.step = 'any';
+                updateIncrementLabel(motorId, incrementSlider.value);
+            }
         }
         function setIncrement(motorId, value) {
             postRequest('/increment?motor=' + motorId + '&value=' + value)
@@ -60,6 +264,7 @@ function updateSpeedLabel(motorId, value) {
                 })
                 .catch(error => alert('Unable to update increment: ' + error.message));
         }
+        initializeMotorDegreeSliders();
 
         function jogCartesian(axis, direction) {
             const step = document.getElementById('cartesian-step-' + axis).value;
@@ -594,6 +799,228 @@ ${inverseKinematicsFormula}
             }
         });
 
+        const approachSequenceCommands = document.getElementById(
+            'approach-sequence-commands'
+        );
+        const addApproachCommandButton = document.getElementById(
+            'add-approach-command'
+        );
+        const approachSequenceAddMenu = document.getElementById(
+            'approach-sequence-add-menu'
+        );
+        const runApproachSequenceButton = document.getElementById(
+            'run-approach-sequence'
+        );
+        const approachSequenceStatus = document.getElementById(
+            'approach-sequence-status'
+        );
+        let approachSequenceRunning = false;
+
+        function updateApproachSequenceControls() {
+            const rows = [...approachSequenceCommands.children];
+            rows.forEach((row, index) => {
+                row.querySelector('.sequence-command-number').textContent =
+                    String(index + 1);
+                const removeButton = row.querySelector('.sequence-remove-button');
+                removeButton.setAttribute('aria-label', `Remove command ${index + 1}`);
+                removeButton.hidden = rows.length === 1;
+                removeButton.disabled = approachSequenceRunning;
+                row.querySelectorAll('input').forEach(input => {
+                    input.disabled = approachSequenceRunning;
+                });
+            });
+            addApproachCommandButton.disabled =
+                approachSequenceRunning || rows.length >= 10;
+            approachSequenceAddMenu.querySelectorAll('button').forEach(button => {
+                button.disabled = approachSequenceRunning || rows.length >= 10;
+            });
+            runApproachSequenceButton.disabled =
+                approachSequenceRunning;
+            runApproachSequenceButton.textContent = approachSequenceRunning
+                ? 'Sequence running…'
+                : 'Run sequence';
+        }
+
+        function showApproachSequenceReadyStatus() {
+            const count = approachSequenceCommands.children.length;
+            approachSequenceStatus.textContent =
+                `${count} ${count === 1 ? 'command' : 'commands'} ready.`;
+        }
+
+        addApproachCommandButton.addEventListener('click', () => {
+            const rows = [...approachSequenceCommands.children];
+            if (rows.length >= 10 || approachSequenceRunning) {
+                return;
+            }
+            approachSequenceAddMenu.hidden = !approachSequenceAddMenu.hidden;
+            addApproachCommandButton.setAttribute(
+                'aria-expanded',
+                String(!approachSequenceAddMenu.hidden)
+            );
+        });
+
+        approachSequenceAddMenu.addEventListener('click', event => {
+            const addButton = event.target.closest('[data-add-command]');
+            if (!addButton || approachSequenceRunning) {
+                return;
+            }
+            const rows = [...approachSequenceCommands.children];
+            if (rows.length >= 10) {
+                return;
+            }
+            const row = rows[0].cloneNode(true);
+            const type = addButton.dataset.addCommand;
+            row.dataset.commandType = type;
+            row.querySelector('.sequence-action-title').textContent =
+                type === 'close-gripper' ? 'Close gripper' : 'Move arms';
+            row.querySelector('.approach-sequence-arm-fields').hidden =
+                type !== 'arm';
+            row.querySelectorAll('input').forEach(input => {
+                input.value = input.defaultValue;
+            });
+            approachSequenceCommands.append(row);
+            approachSequenceAddMenu.hidden = true;
+            addApproachCommandButton.setAttribute('aria-expanded', 'false');
+            updateApproachSequenceControls();
+            showApproachSequenceReadyStatus();
+        });
+
+        approachSequenceCommands.addEventListener('click', event => {
+            const removeButton = event.target.closest('.sequence-remove-button');
+            if (!removeButton || approachSequenceRunning) {
+                return;
+            }
+            removeButton.closest('.approach-sequence-command').remove();
+            updateApproachSequenceControls();
+            showApproachSequenceReadyStatus();
+        });
+
+        function readApproachSequence() {
+            return [...approachSequenceCommands.children].map((row, index) => {
+                if (row.dataset.commandType === 'close-gripper') {
+                    return { type: 'close-gripper' };
+                }
+                const read = field => {
+                    const input = row.querySelector(`[data-field="${field}"]`);
+                    const value = input.value.trim() === '' ? NaN : Number(input.value);
+                    if (!Number.isFinite(value)) {
+                        throw new Error(
+                            `Command ${index + 1}: enter finite numbers for all fields.`
+                        );
+                    }
+                    return value;
+                };
+                const pose = {
+                    offset: ['x', 'y', 'z'].map(axis => read(`offset-${axis}`)),
+                    direction: ['x', 'y', 'z'].map(axis => read(`direction-${axis}`)),
+                    roll_degrees: read('roll-degrees')
+                };
+                if (Math.hypot(...pose.direction) <= 1e-12) {
+                    throw new Error(
+                        `Command ${index + 1}: the gripper direction cannot be the zero vector.`
+                    );
+                }
+                return { type: 'arm', pose };
+            });
+        }
+
+        function wait(milliseconds) {
+            return new Promise(resolve => setTimeout(resolve, milliseconds));
+        }
+
+        runApproachSequenceButton.addEventListener('click', async () => {
+            let commands;
+            try {
+                commands = readApproachSequence();
+            } catch (error) {
+                approachSequenceStatus.textContent = error.message;
+                return;
+            }
+            if (!window.confirm(
+                `Run ${commands.length} command${commands.length === 1 ? '' : 's'} in order?\n${commands.map((command, index) => `${index + 1}. ${command.type === 'close-gripper' ? 'Close gripper' : 'Move arms'}`).join('\n')}`
+            )) {
+                return;
+            }
+
+            approachSequenceAddMenu.hidden = true;
+            addApproachCommandButton.setAttribute('aria-expanded', 'false');
+            approachSequenceRunning = true;
+            updateApproachSequenceControls();
+            let completedCommands = 0;
+            let activeCommand = 1;
+            try {
+                for (const [index, command] of commands.entries()) {
+                    activeCommand = index + 1;
+                    let response;
+                    if (command.type === 'close-gripper') {
+                        approachSequenceStatus.textContent =
+                            `Command ${activeCommand} of ${commands.length}: closing gripper…`;
+                        response = await postRequest('/api/v1/gripper/close', {
+                            additional_degrees: 10
+                        });
+                    } else {
+                        approachSequenceStatus.textContent =
+                            `Command ${activeCommand} of ${commands.length}: previewing arm target…`;
+                        const previewResponse = await postRequest(
+                            '/api/v1/cartesian/approach/preview',
+                            command.pose
+                        );
+                        const preview = await previewResponse.json();
+                        if (!previewResponse.ok) {
+                            throw new Error(
+                                preview.error || 'Unable to preview gripper pose'
+                            );
+                        }
+                        const violations = preview.joint_limit_violations || [];
+                        if (violations.length) {
+                            const details = violations
+                                .map(({ joint, delta_degrees, limit_degrees }) =>
+                                    `J${joint} ${delta_degrees.toFixed(2)}° (limit ±${limit_degrees.toFixed(2)}°)`
+                                )
+                                .join('; ');
+                            throw new Error(`Joint limit exceeded: ${details}`);
+                        }
+
+                        approachSequenceStatus.textContent =
+                            `Command ${activeCommand} of ${commands.length}: moving arms…`;
+                        response = await postRequest(
+                            '/api/v1/cartesian/approach',
+                            command.pose
+                        );
+                    }
+                    const result = await response.json();
+                    if (!response.ok) {
+                        throw new Error(
+                            result.error ||
+                            (command.type === 'close-gripper'
+                                ? 'Unable to close gripper'
+                                : 'Unable to move arms')
+                        );
+                    }
+                    completedCommands++;
+                    approachSequenceStatus.textContent =
+                        `Command ${activeCommand} of ${commands.length} complete.`;
+                    if (activeCommand < commands.length) {
+                        approachSequenceStatus.textContent =
+                            `Command ${activeCommand} of ${commands.length} complete. Waiting 1 second before the next command…`;
+                        await wait(1000);
+                    }
+                }
+                approachSequenceStatus.textContent =
+                    `Sequence complete: ${completedCommands} of ${commands.length} commands executed.`;
+            } catch (error) {
+                approachSequenceStatus.textContent =
+                    `Sequence stopped at command ${activeCommand} of ${commands.length}: ${error.message} No later commands were sent.`;
+            } finally {
+                if (completedCommands > 0) {
+                    await loadRobotPose();
+                }
+                approachSequenceRunning = false;
+                updateApproachSequenceControls();
+            }
+        });
+        updateApproachSequenceControls();
+
         async function loadRobotPose() {
             const status = document.getElementById('pose-status');
             status.textContent = 'Reading live robot pose…';
@@ -606,6 +1033,9 @@ ${inverseKinematicsFormula}
             renderCalculationDetails(null);
             renderSegmentDetails();
             renderRobotViews();
+            loadMotorPositions();
+            setInterval(loadMotorPositions, 2000);
+            loadSavedMotorPositionStatus();
             try {
                 const response = await fetch('/robot-state');
                 const result = await response.json();

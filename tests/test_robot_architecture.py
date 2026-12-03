@@ -16,6 +16,35 @@ from robot_arm.hardware.simulation import SimulatedArm, SimulatedGripper
 from robot_arm.web.app import create_app
 
 
+def test_cartesian_motor_speeds_use_two_joint_speed_groups(tmp_path):
+    config = RobotConfig(
+        calibration_path=tmp_path / "calibration.json",
+        cartesian_joint_speed_degrees_per_second=2.0,
+        cartesian_wrist_joint_speed_degrees_per_second=5.0,
+    )
+    service = MotionService(
+        SimulatedArm(),
+        SimulatedGripper(),
+        config,
+        ControlSettings(config),
+        CalibrationStore(config.calibration_path),
+    )
+
+    speeds = tuple(
+        service._cartesian_motor_speed(index, ratio)
+        for index, ratio in enumerate(config.joint_gear_ratios)
+    )
+
+    assert speeds == pytest.approx((
+        2.0 * config.joint_gear_ratios[0],
+        2.0 * config.joint_gear_ratios[1],
+        2.0 * config.joint_gear_ratios[2],
+        5.0 * config.joint_gear_ratios[3],
+        5.0 * config.joint_gear_ratios[4],
+        5.0 * config.joint_gear_ratios[5],
+    ))
+
+
 def test_differential_wrist_mapping_round_trips_with_signs_and_zero_offsets():
     gear_ratios = (13.5, 150.0, 150.0, 48.0, 67.82, 67.82)
     direction_signs = (1, -1, 1, -1, -1, 1)

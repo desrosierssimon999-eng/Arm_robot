@@ -1,17 +1,12 @@
 """Thread-safe user-adjustable motion settings."""
 
+import math
 import threading
 
 
-_INCREMENT_LIMITS = (
-    (10, 200, 10),
-    (10, 500, 10),
-    (10, 400, 10),
-    (10, 200, 10),
-    (10, 250, 10),
-    (10, 250, 10),
-    (5, 50, 5),
-)
+MAX_JOINT_INCREMENT_DEGREES = 90
+MIN_MOTOR_INCREMENT_UNITS = 10
+GRIPPER_INCREMENT_LIMITS = (5, 50, 5)
 
 
 class ControlSettings:
@@ -25,6 +20,14 @@ class ControlSettings:
             f"motor{index}": value
             for index, value in enumerate(config.motor_increment_defaults, start=1)
         }
+        self._motor_increment_limits = tuple(
+            (
+                MIN_MOTOR_INCREMENT_UNITS,
+                math.ceil(MAX_JOINT_INCREMENT_DEGREES * gear_ratio),
+                1,
+            )
+            for gear_ratio in config.joint_gear_ratios
+        ) + (GRIPPER_INCREMENT_LIMITS,)
         self._cartesian_steps = {
             axis: config.cartesian_increment_default_mm for axis in ("x", "y", "z")
         }
@@ -35,6 +38,17 @@ class ControlSettings:
             return {
                 "speed_percent": dict(self._speeds),
                 "increments": dict(self._increments),
+                "motor_increment_limits": {
+                    f"motor{index}": {
+                        "min": minimum,
+                        "max": maximum,
+                        "step": step,
+                    }
+                    for index, (minimum, maximum, step) in enumerate(
+                        self._motor_increment_limits, start=1
+                    )
+                },
+                "joint_increment_max_degrees": MAX_JOINT_INCREMENT_DEGREES,
                 "cartesian_increments_mm": dict(self._cartesian_steps),
                 "cartesian_step_min_mm": self.config.cartesian_increment_min_mm,
                 "cartesian_step_max_mm": self.config.cartesian_increment_max_mm,
@@ -64,7 +78,7 @@ class ControlSettings:
             raise ValueError("Invalid motor ID")
         if type(value) is not int:
             raise ValueError("Motor increment must be a whole number")
-        minimum, maximum, step = _INCREMENT_LIMITS[motor_number - 1]
+        minimum, maximum, step = self._motor_increment_limits[motor_number - 1]
         if value < minimum or value > maximum or value % step:
             raise ValueError(
                 f"Motor {motor_number} increment must be from {minimum} to "

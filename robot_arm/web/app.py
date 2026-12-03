@@ -112,6 +112,7 @@ def create_app(runtime=None, config=None):
             robot_mode=config.mode,
             software_stop_latched=state["software_stop_latched"],
             max_joint_change_degrees=config.max_joint_change_degrees,
+            joint_gear_ratios=config.joint_gear_ratios,
             robot_page_config={
                 "referencePoints": forward_kinematics_points((0.0,) * 6),
                 "dhParameters": DH_PARAMETERS,
