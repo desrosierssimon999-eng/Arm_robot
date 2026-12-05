@@ -35,6 +35,252 @@ async function postAction(url, body = {}) {
     }
 }
 
+async function loadCameraFollowerStatus() {
+    const status = document.getElementById('camera-follow-status');
+    const toggle = document.getElementById('camera-follow-toggle');
+    if (!status || !toggle) {
+        return;
+    }
+
+    try {
+        const response = await fetch('/api/v1/camera/status');
+        const result = await response.json();
+        if (!response.ok) {
+            throw new Error(result.error || 'Unable to read camera status');
+        }
+
+        toggle.disabled = !result.available;
+        toggle.setAttribute('aria-pressed', String(Boolean(result.following)));
+        toggle.textContent = result.following
+            ? 'Stop bottle following'
+            : 'Start bottle following';
+        const formatMetric = (value, unit) =>
+            value !== null && value !== undefined && Number.isFinite(Number(value))
+                ? `${Number(value).toFixed(1)}${unit}`
+                : '—';
+        document.getElementById('camera-y-position').textContent =
+            formatMetric(result.fixed_y, ' mm');
+        document.getElementById('camera-servo-angle').textContent =
+            formatMetric(result.servo_angle, '°');
+        document.getElementById('camera-optical-angle').textContent =
+            formatMetric(result.camera_angle, '°');
+        document.getElementById('camera-predicted-x').textContent =
+            formatMetric(result.predicted_x, ' mm');
+
+        if (result.state === 'unavailable') {
+            status.textContent = result.error || 'Camera controls are unavailable.';
+        } else if (result.state === 'error') {
+            status.textContent = `Camera error: ${result.error || 'unknown error'}`;
+        } else if (result.state === 'starting') {
+            status.textContent = 'Starting camera, detector, and position model…';
+        } else {
+            status.textContent = result.following
+                ? 'Bottle following is active.'
+                : 'Camera preview is ready. Bottle following is stopped.';
+        }
+    } catch (error) {
+        toggle.disabled = true;
+        status.textContent = `Unable to read camera status: ${error.message}`;
+    }
+}
+
+async function toggleCameraFollowing() {
+    const toggle = document.getElementById('camera-follow-toggle');
+    const status = document.getElementById('camera-follow-status');
+    const enabled = toggle.getAttribute('aria-pressed') !== 'true';
+    toggle.disabled = true;
+    try {
+        const response = await postRequest('/api/v1/camera/follow', { enabled });
+        const result = await response.json();
+        if (!response.ok) {
+            throw new Error(result.error || 'Unable to change bottle following');
+        }
+        toggle.setAttribute('aria-pressed', String(Boolean(result.following)));
+        toggle.textContent = result.following
+            ? 'Stop bottle following'
+            : 'Start bottle following';
+        status.textContent = result.following
+            ? 'Bottle following is active.'
+            : 'Bottle following is stopped.';
+    } catch (error) {
+        status.textContent = `Unable to change bottle following: ${error.message}`;
+    } finally {
+        await loadCameraFollowerStatus();
+    }
+}
+
+const cameraFollowToggle = document.getElementById('camera-follow-toggle');
+if (cameraFollowToggle) {
+    cameraFollowToggle.addEventListener('click', toggleCameraFollowing);
+    loadCameraFollowerStatus();
+    window.setInterval(loadCameraFollowerStatus, 1000);
+}
+
+let cameraArmTargetReadInProgress = false;
+let latestCameraArmTarget = null;
+let cameraArmCommandInProgress = false;
+
+async function loadCameraArmTarget() {
+    const panel = document.getElementById('camera-arm-target');
+    if (!panel || cameraArmTargetReadInProgress) {
+        return false;
+    }
+    cameraArmTargetReadInProgress = true;
+    const reminder = document.getElementById('camera-dh-reminder');
+    const controls = document.getElementById('camera-arm-target-controls');
+    const status = document.getElementById('camera-arm-target-status');
+    const sendButton = document.getElementById('send-camera-arm-command');
+    latestCameraArmTarget = null;
+    sendButton.disabled = true;
+
+    try {
+        const appResponse = await fetch('/api/v1/status');
+        const appState = await appResponse.json();
+        if (!appResponse.ok) {
+            throw new Error(appState.error || 'Unable to read DH-zero status');
+        }
+        const dhZeroActive = appState.calibration?.state === 'active';
+        panel.dataset.dhZeroActive = String(dhZeroActive);
+        reminder.hidden = dhZeroActive;
+        controls.hidden = !dhZeroActive;
+        if (!dhZeroActive) {
+            reminder.textContent = appState.calibration?.state === 'confirmation_required'
+                ? 'Verify the arm is at DH zero, then confirm the saved calibration before calculating or sending an arm target.'
+                : 'Capture or confirm DH zero calibration before calculating or sending an arm target.';
+            return false;
+        }
+
+        const [cameraResponse, poseResponse] = await Promise.all([
+            fetch('/api/v1/camera/status'),
+            fetch('/robot-state')
+        ]);
+        const cameraState = await cameraResponse.json();
+        const robotPose = await poseResponse.json();
+        if (!cameraResponse.ok) {
+            throw new Error(cameraState.error || 'Unable to read camera prediction');
+        }
+        if (!poseResponse.ok) {
+            throw new Error(robotPose.error || 'Unable to read calibrated arm pose');
+        }
+        if (!cameraState.available || !Number.isFinite(Number(cameraState.predicted_x))) {
+            status.textContent = 'Start the camera service and wait for a bottle prediction before calculating the arm target.';
+            return false;
+        }
+        if (!Array.isArray(robotPose.xyz) || robotPose.xyz.length !== 3) {
+            throw new Error('Live arm pose did not contain XYZ coordinates');
+        }
+
+        const currentPosition = robotPose.xyz.map(Number);
+        if (!currentPosition.every(Number.isFinite)) {
+            throw new Error('Live arm position contains invalid XYZ values');
+        }
+        const fixedY = Number(cameraState.fixed_y);
+        const predictedX = Number(cameraState.predicted_x);
+        const offset = [
+            predictedX - currentPosition[0],
+            fixedY - currentPosition[1],
+            0
+        ];
+        if (!offset.every(Number.isFinite)) {
+            throw new Error('Camera-derived arm target is not finite');
+        }
+
+        document.getElementById('camera-target-dx').value = offset[0].toFixed(1);
+        document.getElementById('camera-target-dy').value = offset[1].toFixed(1);
+        document.getElementById('camera-target-dz').value = '0.0';
+        latestCameraArmTarget = { offset, predictedX, fixedY, currentPosition };
+        sendButton.disabled = cameraArmCommandInProgress;
+        status.textContent = `Target delta ready. Current tool Z ${currentPosition[2].toFixed(1)} mm will be preserved.`;
+        return true;
+    } catch (error) {
+        status.textContent = `Unable to calculate arm target: ${error.message}`;
+        return false;
+    } finally {
+        cameraArmTargetReadInProgress = false;
+    }
+}
+
+async function sendCameraArmCommand() {
+    const status = document.getElementById('camera-arm-target-status');
+    const sendButton = document.getElementById('send-camera-arm-command');
+    if (document.getElementById('camera-arm-target').dataset.dhZeroActive !== 'true') {
+        status.textContent = 'Capture or confirm DH zero calibration before sending an arm command.';
+        await loadCameraArmTarget();
+        return;
+    }
+
+    cameraArmCommandInProgress = true;
+    sendButton.disabled = true;
+    try {
+        if (!await loadCameraArmTarget() || !latestCameraArmTarget) {
+            throw new Error('A calibrated arm pose and current camera prediction are required');
+        }
+        const direction = ['x', 'y', 'z'].map(axis =>
+            Number(document.getElementById(`camera-tool-direction-${axis}`).value)
+        );
+        const rollDegrees = Number(document.getElementById('camera-tool-roll').value);
+        if (!direction.every(Number.isFinite) || !Number.isFinite(rollDegrees)) {
+            throw new Error('Enter finite gripper direction and roll values');
+        }
+        if (Math.hypot(...direction) === 0) {
+            throw new Error('Gripper +Z direction cannot be the zero vector');
+        }
+
+        const pose = {
+            offset: latestCameraArmTarget.offset,
+            direction,
+            roll_degrees: rollDegrees
+        };
+        status.textContent = 'Checking the requested arm pose…';
+        const previewResponse = await postRequest(
+            '/api/v1/cartesian/approach/preview',
+            pose
+        );
+        const preview = await previewResponse.json();
+        if (!previewResponse.ok) {
+            throw new Error(preview.error || 'Unable to preview arm pose');
+        }
+        const violations = preview.joint_limit_violations || [];
+        if (violations.length) {
+            throw new Error(
+                `Joint change limit exceeded: ${violations.map(item => `J${item.joint} ${item.delta_degrees.toFixed(1)}°`).join(', ')}`
+            );
+        }
+
+        const [dx, dy, dz] = pose.offset;
+        if (!window.confirm(
+            `Move the gripper by ΔX ${dx.toFixed(1)} mm, ΔY ${dy.toFixed(1)} mm, ΔZ ${dz.toFixed(1)} mm; +Z direction (${direction.join(', ')}), roll ${rollDegrees.toFixed(1)}°?`
+        )) {
+            status.textContent = 'Arm command cancelled.';
+            return;
+        }
+
+        status.textContent = 'Sending arm command…';
+        const response = await postRequest('/api/v1/cartesian/approach', pose);
+        const result = await response.json();
+        if (!response.ok) {
+            throw new Error(result.error || 'Unable to send arm command');
+        }
+        status.textContent = 'Arm reached the camera-derived target.';
+        await loadRobotPose();
+        await loadCameraArmTarget();
+    } catch (error) {
+        status.textContent = `Unable to send arm command: ${error.message}`;
+    } finally {
+        cameraArmCommandInProgress = false;
+        await loadCameraArmTarget();
+    }
+}
+
+const sendCameraArmCommandButton = document.getElementById(
+    'send-camera-arm-command'
+);
+if (sendCameraArmCommandButton) {
+    sendCameraArmCommandButton.addEventListener('click', sendCameraArmCommand);
+    loadCameraArmTarget();
+    window.setInterval(loadCameraArmTarget, 2000);
+}
+
 async function loadSavedMotorPositionStatus() {
     const status = document.getElementById('saved-motor-position-status');
     const setButton = document.getElementById('set-saved-motor-position');
@@ -1093,6 +1339,7 @@ ${inverseKinematicsFormula}
                 status.textContent =
                     `DH zero captured for this run; no motors moved. ${formatLivePoseStatus(result.xyz, result.joint_degrees)}`;
                 renderRobotViews();
+                await loadCameraArmTarget();
             } catch (error) {
                 status.textContent = `Unable to capture DH zero: ${error.message}`;
             }
@@ -1115,6 +1362,7 @@ ${inverseKinematicsFormula}
                 status.textContent = 'Saved DH-zero calibration confirmed for this run.';
                 document.getElementById('confirm-calibration-button').hidden = true;
                 await loadRobotPose();
+                await loadCameraArmTarget();
             } catch (error) {
                 status.textContent = `Unable to confirm calibration: ${error.message}`;
             }

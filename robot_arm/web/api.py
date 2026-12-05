@@ -5,7 +5,15 @@ import logging
 import math
 import re
 
-from flask import Blueprint, current_app, jsonify, request, session
+from flask import (
+    Blueprint,
+    Response,
+    current_app,
+    jsonify,
+    request,
+    session,
+    stream_with_context,
+)
 
 from ..kinematics import JointMotionLimitError, UnreachableTargetError
 from ..services.motion import (
@@ -128,6 +136,74 @@ def status():
 @api.get("/robot-state")
 def robot_state():
     return _execute(_runtime().motion.read_robot_state())
+
+
+@api.get("/api/v1/camera/status")
+def camera_follower_status():
+    camera_follower = _runtime().camera_follower
+    if camera_follower is None:
+        return jsonify(
+            available=False,
+            state="unavailable",
+            following=False,
+            error="Camera following is only available in hardware mode",
+            fixed_y=_runtime().config.camera_fixed_y,
+            servo_angle=None,
+            camera_angle=None,
+            predicted_x=None,
+            bbox_center=None,
+        )
+    return jsonify(camera_follower.status())
+
+
+@api.post("/api/v1/camera/follow")
+def set_camera_following():
+    camera_follower = _runtime().camera_follower
+    if camera_follower is None:
+        return jsonify(error="Camera following is only available in hardware mode"), 503
+    try:
+        body = _json_body()
+        enabled = body.get("enabled")
+        if type(enabled) is not bool:
+            raise ValueError("enabled must be a boolean")
+        return jsonify(camera_follower.set_following(enabled))
+    except ValueError as error:
+        return jsonify(error=str(error)), 400
+    except RuntimeError as error:
+        return jsonify(error=str(error)), 409
+
+
+@api.get("/api/v1/camera/stream")
+def camera_preview_stream():
+    camera_follower = _runtime().camera_follower
+    if camera_follower is None:
+        return jsonify(error="Camera preview is only available in hardware mode"), 503
+    camera_status = camera_follower.status()
+    if camera_status["state"] in ("stopped", "error"):
+        return jsonify(error=camera_status["error"] or "Camera is not running"), 503
+
+    def generate_frames():
+        sequence = 0
+        while True:
+            frame, sequence = camera_follower.wait_for_preview(sequence, timeout=5)
+            if frame is None:
+                state = camera_follower.status()
+                if state["state"] in ("stopped", "error"):
+                    return
+                continue
+            yield (
+                b"--frame\r\n"
+                b"Content-Type: image/jpeg\r\n"
+                + f"Content-Length: {len(frame)}\r\n\r\n".encode("ascii")
+                + frame
+                + b"\r\n"
+            )
+
+    return Response(
+        stream_with_context(generate_frames()),
+        mimetype="multipart/x-mixed-replace; boundary=frame",
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+    )
 
 
 @api.get("/api/v1/motors/positions")

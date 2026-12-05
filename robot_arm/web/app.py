@@ -110,6 +110,8 @@ def create_app(runtime=None, config=None):
             **runtime.settings.snapshot(),
             calibration=state["calibration"],
             robot_mode=config.mode,
+            camera_available=runtime.camera_follower is not None,
+            camera_fixed_y=config.camera_fixed_y,
             software_stop_latched=state["software_stop_latched"],
             max_joint_change_degrees=config.max_joint_change_degrees,
             joint_gear_ratios=config.joint_gear_ratios,

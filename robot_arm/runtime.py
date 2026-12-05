@@ -12,10 +12,11 @@ from .services.settings import ControlSettings
 
 
 class RobotRuntime:
-    def __init__(self, config, arm, gripper):
+    def __init__(self, config, arm, gripper, camera_follower=None):
         self.config = config
         self.arm = arm
         self.gripper = gripper
+        self.camera_follower = camera_follower
         self.settings = ControlSettings(config)
         self.runner = AsyncLoopRunner()
         self.motion = MotionService(
@@ -28,6 +29,8 @@ class RobotRuntime:
         self.runner.start()
         try:
             self.runner.submit(self.motion.initialize(), timeout=30)
+            if self.camera_follower is not None:
+                self.camera_follower.start()
         except Exception as initialization_error:
             try:
                 self.submit(self.motion.close(), timeout=10)
@@ -52,9 +55,13 @@ class RobotRuntime:
         if not self.runner.is_running:
             return
         try:
-            self.submit(self.motion.close(), timeout=10)
+            if self.camera_follower is not None:
+                self.camera_follower.close()
         finally:
-            self.runner.stop()
+            try:
+                self.submit(self.motion.close(), timeout=10)
+            finally:
+                self.runner.stop()
 
 
 def create_simulated_runtime(config=None):
@@ -72,9 +79,11 @@ def create_hardware_runtime(config):
         raise ValueError("Hardware runtime requires ROBOT_MODE=hardware")
     config.validate_hardware_deployment()
     from .hardware.mks_can import MksCanArm
+    from .services.bottle_camera import BottleCameraService
 
     gripper = Pca9685Gripper(
         channel=config.servo_channel,
         increment_default=config.motor_increment_defaults[6],
     )
-    return RobotRuntime(config, MksCanArm(config), gripper)
+    camera_follower = BottleCameraService(config)
+    return RobotRuntime(config, MksCanArm(config), gripper, camera_follower)

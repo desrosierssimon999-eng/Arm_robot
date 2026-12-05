@@ -32,6 +32,10 @@ class RobotConfig:
     can_channel: str = "can0"
     can_bitrate: int = 500_000
     servo_channel: int = 15
+    camera_servo_channel: int = 14
+    camera_servo_direction: int = 1
+    camera_servo_clockwise_angle_sign: int = 1
+    camera_fixed_y: float = -25.0
     calibration_path: Path = Path("data/calibration.json")
     saved_motor_positions_path: Path = Path("data/saved_motor_positions.json")
     mode: str = "hardware"
@@ -85,6 +89,19 @@ class RobotConfig:
             raise ValueError("CAN_BITRATE must be positive")
         if not 0 <= self.servo_channel <= 15:
             raise ValueError("SERVO_CHANNEL must be between 0 and 15")
+        if not 0 <= self.camera_servo_channel <= 15:
+            raise ValueError("CAMERA_SERVO_CHANNEL must be between 0 and 15")
+        if self.mode == "hardware" and self.camera_servo_channel == self.servo_channel:
+            raise ValueError(
+                "CAMERA_SERVO_CHANNEL must differ from SERVO_CHANNEL; "
+                "the camera and gripper need separate PCA9685 channels"
+            )
+        if self.camera_servo_direction not in (-1, 1):
+            raise ValueError("CAMERA_SERVO_DIRECTION must be 1 or -1")
+        if self.camera_servo_clockwise_angle_sign not in (-1, 1):
+            raise ValueError("CAMERA_SERVO_CLOCKWISE_ANGLE_SIGN must be 1 or -1")
+        if not math.isfinite(self.camera_fixed_y):
+            raise ValueError("CAMERA_FIXED_Y must be finite")
         if not self.can_channel:
             raise ValueError("CAN_CHANNEL must not be empty")
 
@@ -106,8 +123,18 @@ class RobotConfig:
             port = int(os.getenv("WEB_PORT", "5000"))
             bitrate = int(os.getenv("CAN_BITRATE", "500000"))
             servo_channel = int(os.getenv("SERVO_CHANNEL", "15"))
+            camera_servo_channel = int(os.getenv("CAMERA_SERVO_CHANNEL", "14"))
+            camera_servo_direction = int(os.getenv("CAMERA_SERVO_DIRECTION", "1"))
+            camera_servo_clockwise_angle_sign = int(
+                os.getenv("CAMERA_SERVO_CLOCKWISE_ANGLE_SIGN", "1")
+            )
+            camera_fixed_y = float(os.getenv("CAMERA_FIXED_Y", "-15"))
         except ValueError as error:
-            raise ValueError("WEB_PORT, CAN_BITRATE, and SERVO_CHANNEL must be integers") from error
+            raise ValueError(
+                "WEB_PORT, CAN_BITRATE, SERVO_CHANNEL, CAMERA_SERVO_CHANNEL, "
+                "CAMERA_SERVO_DIRECTION, and CAMERA_SERVO_CLOCKWISE_ANGLE_SIGN "
+                "must be integers; CAMERA_FIXED_Y must be numeric"
+            ) from error
 
         return cls(
             mode=mode,
@@ -116,6 +143,10 @@ class RobotConfig:
             can_channel=os.getenv("CAN_CHANNEL", "can0"),
             can_bitrate=bitrate,
             servo_channel=servo_channel,
+            camera_servo_channel=camera_servo_channel,
+            camera_servo_direction=camera_servo_direction,
+            camera_servo_clockwise_angle_sign=camera_servo_clockwise_angle_sign,
+            camera_fixed_y=camera_fixed_y,
             calibration_path=Path(
                 os.getenv(
                     "ROBOT_CALIBRATION_PATH",

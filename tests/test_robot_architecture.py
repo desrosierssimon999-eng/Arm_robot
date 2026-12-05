@@ -113,6 +113,20 @@ def test_hardware_mode_rejects_non_loopback_bind():
         RobotConfig(mode="hardware", web_host="0.0.0.0")
 
 
+def test_hardware_camera_servo_uses_separate_pca9685_channel():
+    config = RobotConfig(mode="hardware")
+    assert config.camera_servo_channel == 14
+    assert config.servo_channel == 15
+    assert config.camera_fixed_y == -25.0
+
+    with pytest.raises(ValueError, match="separate PCA9685 channels"):
+        RobotConfig(
+            mode="hardware",
+            servo_channel=15,
+            camera_servo_channel=15,
+        )
+
+
 def test_runtime_and_web_app_can_be_exercised_without_hardware(tmp_path):
     config = RobotConfig(
         mode="simulation",
@@ -142,6 +156,55 @@ def test_runtime_and_web_app_can_be_exercised_without_hardware(tmp_path):
         runtime.close()
 
 
+def test_camera_api_reports_simulation_unavailable_and_protects_toggle(tmp_path):
+    config = RobotConfig(
+        mode="simulation",
+        calibration_path=tmp_path / "calibration.json",
+    )
+    runtime = create_simulated_runtime(config)
+    try:
+        client = create_app(runtime).test_client()
+        page = client.get("/")
+        token = re.search(
+            r'<meta name="csrf-token" content="([^"]+)"',
+            page.get_data(as_text=True),
+        ).group(1)
+        page_html = page.get_data(as_text=True)
+        assert 'id="camera-dh-reminder"' in page_html
+        assert 'id="camera-arm-target-controls" hidden' in page_html
+
+        status = client.get("/api/v1/camera/status")
+        assert status.status_code == 200
+        assert status.get_json()["available"] is False
+
+        missing_token = client.post(
+            "/api/v1/camera/follow",
+            json={"enabled": True},
+        )
+        assert missing_token.status_code == 403
+
+        unavailable = client.post(
+            "/api/v1/camera/follow",
+            json={"enabled": True},
+            headers={"X-CSRF-Token": token},
+        )
+        assert unavailable.status_code == 503
+
+        calibration = client.post(
+            "/calibrate-zero",
+            headers={"X-CSRF-Token": token},
+        )
+        assert calibration.status_code == 200
+        calibrated_page = client.get("/").get_data(as_text=True)
+        assert 'data-dh-zero-active="true"' in calibrated_page
+        assert re.search(r'id="camera-dh-reminder"[^>]*hidden', calibrated_page)
+        assert 'id="camera-arm-target-controls"' in calibrated_page
+        assert not re.search(
+            r'id="camera-arm-target-controls"[^>]*hidden',
+            calibrated_page,
+        )
+    finally:
+        runtime.close()
 def test_manual_commands_share_a_lock_and_do_not_lose_encoder_updates(tmp_path):
     class DelayedArm(SimulatedArm):
         async def move_motor_to(self, motor_index, target_position, speed_user):

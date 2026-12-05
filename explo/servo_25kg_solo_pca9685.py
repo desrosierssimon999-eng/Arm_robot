@@ -8,9 +8,10 @@ int_n = 15
 kit.servo[int_n].set_pulse_width_range(1000, 2000)
 kit.servo[int_n].actuation_range = 180   # 0..180 degrees
 # Move the servo
-kit.servo[int_n].angle = 90
-#kit.servo[int_n].angle = 90
-#while True:
-#    time.sleep(1)
+
+kit.servo[int_n].angle = 74.5
+time.sleep(1)
+kit.servo[int_n].angle = None
+time.sleep(2)
 
 kit._pca.deinit()

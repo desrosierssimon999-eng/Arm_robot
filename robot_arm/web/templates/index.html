@@ -13,6 +13,49 @@
     <div class="container">
         <h1>Remote Control</h1>
         <p class="mode-badge">Control mode: {{ robot_mode|upper }}</p>
+        <section class="visual-card camera-follow-panel" aria-label="Bottle camera tracking">
+            <div class="visual-heading">
+                <h2>Bottle camera</h2>
+                <button class="visual-button" id="camera-follow-toggle" type="button" aria-pressed="false" {% if not camera_available %}disabled{% endif %}>Start bottle following</button>
+            </div>
+            <div class="camera-preview-layout">
+                {% if camera_available %}
+                <img class="camera-preview" id="camera-preview" src="{{ url_for('robot_api.camera_preview_stream') }}" alt="Live camera preview with bottle tracking measurements">
+                {% else %}
+                <div class="camera-preview-placeholder" id="camera-preview-placeholder">Camera preview is available in hardware mode.</div>
+                {% endif %}
+                <dl class="camera-metrics">
+                    <div><dt>Y position</dt><dd id="camera-y-position">{{ '%.1f'|format(camera_fixed_y) }} mm</dd></div>
+                    <div><dt>Servo angle</dt><dd id="camera-servo-angle">—</dd></div>
+                    <div><dt>Camera angle</dt><dd id="camera-optical-angle">—</dd></div>
+                    <div><dt>Predicted X</dt><dd id="camera-predicted-x">—</dd></div>
+                </dl>
+            </div>
+            <p class="pose-status" id="camera-follow-status" role="status" aria-live="polite">{% if camera_available %}Starting camera preview…{% else %}Camera controls are unavailable in simulation mode.{% endif %}</p>
+            <section class="camera-arm-target" id="camera-arm-target" data-dh-zero-active="{{ 'true' if calibration.state == 'active' else 'false' }}" aria-label="Camera-derived arm target">
+                <h3>Arm target from camera position</h3>
+                <p class="pose-status" id="camera-dh-reminder" role="status" {% if calibration.state == 'active' %}hidden{% endif %}>Capture or confirm DH zero calibration before calculating or sending an arm target.</p>
+                <div id="camera-arm-target-controls" {% if calibration.state != 'active' %}hidden{% endif %}>
+                    <p class="control-hint">Target is the predicted X and fixed camera Y at the arm’s current Z. Delta values refresh from the live arm pose.</p>
+                    <div class="camera-target-deltas">
+                        <div><span>ΔX (mm)</span><output id="camera-target-dx">—</output></div>
+                        <div><span>ΔY (mm)</span><output id="camera-target-dy">—</output></div>
+                        <div><span>ΔZ (mm)</span><output id="camera-target-dz">0.0</output></div>
+                    </div>
+                    <div class="camera-tool-pose-fields">
+                        <fieldset>
+                            <legend>Gripper +Z direction (base XYZ)</legend>
+                            <label>X<input id="camera-tool-direction-x" type="number" step="any" value="0" required></label>
+                            <label>Y<input id="camera-tool-direction-y" type="number" step="any" value="0" required></label>
+                            <label>Z<input id="camera-tool-direction-z" type="number" step="any" value="1" required></label>
+                        </fieldset>
+                        <label class="camera-roll-field" for="camera-tool-roll">Roll around direction (°)<input id="camera-tool-roll" type="number" step="any" value="0" required></label>
+                    </div>
+                    <button class="visual-button" id="send-camera-arm-command" type="button" disabled>Send arm command</button>
+                    <p class="pose-status" id="camera-arm-target-status" role="status" aria-live="polite">Waiting for a camera prediction and live pose.</p>
+                </div>
+            </section>
+        </section>
         <div class="tool-and-calibration-controls">
             <section class="visual-card calibration-card" aria-label="DH zero calibration">
                 <h2>DH Zero Calibration</h2>

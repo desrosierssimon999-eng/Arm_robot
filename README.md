@@ -39,6 +39,63 @@ pytest -q
 Tests live in `tests/`; `pytest.ini` limits discovery to that folder while
 keeping the repository root importable.
 
+## Bottle camera alignment
+
+Run `python bottle_follower.py` on the computer connected to the camera. It
+detects COCO bottles, pans toward the detected bottle's image center, and
+serves the annotated video at `http://127.0.0.1:8080/`. When running over SSH,
+start it headlessly on the robot:
+
+```sh
+python bottle_follower.py --headless
+```
+
+Then, from your local computer, open an SSH tunnel:
+
+```sh
+ssh -L 8080:127.0.0.1:8080 user@robot-host
+```
+
+Open `http://127.0.0.1:8080/` in your local browser. The stream server binds
+only to the robot's loopback interface; do not expose it directly to the
+network. The local OpenCV window is also available when not using `--headless`;
+press `q` to stop there, or use Ctrl+C in headless mode. The camera servo uses
+PCA9685 channel 0 by default (override with `CAMERA_SERVO_CHANNEL`). Its angle
+starts at 120° and is limited to 30°–150°. If increasing the angle points the
+camera left instead of right, run with `CAMERA_SERVO_DIRECTION=-1` (default
+`1`). Test in a clear area before use.
+
+The script uses `yolo26n_ncnn_model/` if that pre-exported NCNN model directory
+is present; otherwise it runs `yolo26n.pt` with PyTorch and does not export on
+the Raspberry Pi. To create the NCNN directory, export once on a compatible
+computer with `python -c "from ultralytics import YOLO; YOLO('yolo26n.pt').export(format='ncnn')"`
+and copy the resulting directory to the Pi.
+The camera loop processes at most one frame every 0.5 seconds (about 2 FPS) to
+reduce processing load; if inference itself takes longer, the actual rate will
+be lower. The console prints inference duration for each frame and logs each
+servo angle change.
+
+## Integrated bottle camera panel
+
+In hardware mode, the main app starts a camera preview and YOLO detector in a
+background service. The Bottle camera panel displays the calibrated camera
+angle, pan-servo angle, fixed Y position, and Random Forest predicted X. The
+saved model predicts `manual_x`; the app supplies `manual_y=-25` as a feature.
+Use the panel button to start or stop servo following. The preview remains
+available while following is stopped.
+
+The camera pan servo defaults to PCA9685 channel 14 and the gripper defaults to
+channel 15; they must use separate channels. Override with
+`CAMERA_SERVO_CHANNEL` and `SERVO_CHANNEL` if the wiring differs. Configure
+`CAMERA_SERVO_DIRECTION` and `CAMERA_SERVO_CLOCKWISE_ANGLE_SIGN` to match the
+camera mechanism, and `CAMERA_FIXED_Y` to change the known Y coordinate. The
+app uses `camera/model/random_forest.joblib` and the root
+`yolo26n_ncnn_model/` detector when present. Ensure the app's Python environment
+has the model's compatible NumPy/scikit-learn versions plus pandas and the
+existing YOLO/OpenCV/ServoKit hardware dependencies. Camera control is only
+available in hardware mode and remains subject to hardware-mode authentication
+and loopback binding requirements.
+
 Hardware mode must be selected explicitly and requires the existing
 `mks_servo_can` and Adafruit ServoKit hardware dependencies in the selected
 Python environment:
