@@ -11,6 +11,7 @@ from camera.camera1_calibration import (
     GEAR_RATIO,
     calibrate_offset,
 )
+from ..config import camera_model_length_to_mm
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -18,7 +19,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 _MODEL_DIR = _ROOT / "camera" / "model"
 _NCNN_MODEL_PATH = _ROOT / "yolo26n_ncnn_model"
 _PYTORCH_MODEL_PATH = _ROOT / "yolo26n.pt"
-_START_ANGLE = 30.0
+_START_ANGLE = 76.0
 _MIN_ANGLE = 5.0
 _MAX_ANGLE = 175.0
 _CENTER_DEADBAND_PIXELS = 2
@@ -149,10 +150,17 @@ class BottleCameraService:
                 "following": self._follow_event.is_set(),
                 "error": self._error,
                 "fixed_y": self.config.camera_fixed_y,
+                "fixed_y_mm": self.config.camera_fixed_y_mm,
+                "arm_target_z": self.config.camera_arm_target_z,
                 "servo_angle": round(self._servo_angle, 2),
                 "camera_angle": round(self._camera_angle, 2),
                 "predicted_x": (
                     None if self._predicted_x is None else round(self._predicted_x, 2)
+                ),
+                "predicted_x_mm": (
+                    None
+                    if self._predicted_x is None
+                    else round(camera_model_length_to_mm(self._predicted_x), 2)
                 ),
                 "bbox_center": self._bbox_center,
             }
@@ -352,10 +360,14 @@ class BottleCameraService:
                 self._draw_overlay(
                     cv2,
                     annotated,
-                    fixed_y=self.config.camera_fixed_y,
+                    fixed_y=self.config.camera_fixed_y_mm,
                     servo_angle=current_angle,
                     camera_angle=camera_angle,
-                    predicted_x=predicted_x,
+                    predicted_x=(
+                        None
+                        if predicted_x is None
+                        else camera_model_length_to_mm(predicted_x)
+                    ),
                 )
                 encoded, jpeg = cv2.imencode(
                     ".jpg",

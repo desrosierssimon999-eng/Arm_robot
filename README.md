@@ -88,8 +88,12 @@ The camera pan servo defaults to PCA9685 channel 14 and the gripper defaults to
 channel 15; they must use separate channels. Override with
 `CAMERA_SERVO_CHANNEL` and `SERVO_CHANNEL` if the wiring differs. Configure
 `CAMERA_SERVO_DIRECTION` and `CAMERA_SERVO_CLOCKWISE_ANGLE_SIGN` to match the
-camera mechanism, and `CAMERA_FIXED_Y` to change the known Y coordinate. The
-app uses `camera/model/random_forest.joblib` and the root
+camera mechanism, `CAMERA_FIXED_Y` to change the known Y coordinate, and
+`CAMERA_ARM_TARGET_Z` to change the absolute arm target height (240 mm by
+default). Camera model X and Y coordinates are trained in centimeters and are
+converted to millimeters for the dashboard and arm target. The displayed ΔZ is
+calculated from the live DH-calibrated tool Z.
+The app uses `camera/model/random_forest.joblib` and the root
 `yolo26n_ncnn_model/` detector when present. Ensure the app's Python environment
 has the model's compatible NumPy/scikit-learn versions plus pandas and the
 existing YOLO/OpenCV/ServoKit hardware dependencies. Camera control is only

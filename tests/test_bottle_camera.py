@@ -1,6 +1,6 @@
 import pytest
 
-from robot_arm.config import RobotConfig
+from robot_arm.config import RobotConfig, camera_model_length_to_mm
 from robot_arm.services.bottle_camera import (
     BottleCameraService,
     LatestFrameStore,
@@ -58,6 +58,14 @@ def test_camera_angle_uses_calibration_offset_and_gear_ratio():
     assert angle == pytest.approx(90)
 
 
+def test_camera_model_coordinates_convert_centimeters_to_millimeters():
+    config = RobotConfig(mode="simulation", camera_fixed_y=-15.0)
+
+    assert camera_model_length_to_mm(38.0) == 380.0
+    assert camera_model_length_to_mm(-15.0) == -150.0
+    assert config.camera_fixed_y_mm == -150.0
+
+
 def test_service_starts_unavailable_until_hardware_worker_runs():
     service = BottleCameraService(RobotConfig(mode="simulation"))
 
@@ -67,9 +75,12 @@ def test_service_starts_unavailable_until_hardware_worker_runs():
         "following": False,
         "error": None,
         "fixed_y": -25.0,
-        "servo_angle": 30.0,
+        "fixed_y_mm": -250.0,
+        "arm_target_z": 240.0,
+        "servo_angle": 76.0,
         "camera_angle": round(service._camera_angle, 2),
         "predicted_x": None,
+        "predicted_x_mm": None,
         "bbox_center": None,
     }
     with pytest.raises(RuntimeError, match="not ready"):

@@ -148,9 +148,12 @@ def camera_follower_status():
             following=False,
             error="Camera following is only available in hardware mode",
             fixed_y=_runtime().config.camera_fixed_y,
+            fixed_y_mm=_runtime().config.camera_fixed_y_mm,
+            arm_target_z=_runtime().config.camera_arm_target_z,
             servo_angle=None,
             camera_angle=None,
             predicted_x=None,
+            predicted_x_mm=None,
             bbox_center=None,
         )
     return jsonify(camera_follower.status())

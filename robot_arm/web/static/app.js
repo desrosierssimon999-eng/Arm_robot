@@ -59,13 +59,13 @@ async function loadCameraFollowerStatus() {
                 ? `${Number(value).toFixed(1)}${unit}`
                 : '—';
         document.getElementById('camera-y-position').textContent =
-            formatMetric(result.fixed_y, ' mm');
+            formatMetric(result.fixed_y_mm, ' mm');
         document.getElementById('camera-servo-angle').textContent =
             formatMetric(result.servo_angle, '°');
         document.getElementById('camera-optical-angle').textContent =
             formatMetric(result.camera_angle, '°');
         document.getElementById('camera-predicted-x').textContent =
-            formatMetric(result.predicted_x, ' mm');
+            formatMetric(result.predicted_x_mm, ' mm');
 
         if (result.state === 'unavailable') {
             status.textContent = result.error || 'Camera controls are unavailable.';
@@ -130,6 +130,11 @@ async function loadCameraArmTarget() {
     const controls = document.getElementById('camera-arm-target-controls');
     const status = document.getElementById('camera-arm-target-status');
     const sendButton = document.getElementById('send-camera-arm-command');
+    const clearDeltas = () => {
+        document.getElementById('camera-target-dx').value = '—';
+        document.getElementById('camera-target-dy').value = '—';
+        document.getElementById('camera-target-dz').value = '—';
+    };
     latestCameraArmTarget = null;
     sendButton.disabled = true;
 
@@ -162,7 +167,12 @@ async function loadCameraArmTarget() {
         if (!poseResponse.ok) {
             throw new Error(robotPose.error || 'Unable to read calibrated arm pose');
         }
-        if (!cameraState.available || !Number.isFinite(Number(cameraState.predicted_x))) {
+        if (
+            !cameraState.available
+            || cameraState.predicted_x_mm === null
+            || !Number.isFinite(Number(cameraState.predicted_x_mm))
+        ) {
+            clearDeltas();
             status.textContent = 'Start the camera service and wait for a bottle prediction before calculating the arm target.';
             return false;
         }
@@ -174,12 +184,13 @@ async function loadCameraArmTarget() {
         if (!currentPosition.every(Number.isFinite)) {
             throw new Error('Live arm position contains invalid XYZ values');
         }
-        const fixedY = Number(cameraState.fixed_y);
-        const predictedX = Number(cameraState.predicted_x);
+        const fixedY = Number(cameraState.fixed_y_mm);
+        const targetZ = Number(cameraState.arm_target_z);
+        const predictedX = Number(cameraState.predicted_x_mm);
         const offset = [
             predictedX - currentPosition[0],
             fixedY - currentPosition[1],
-            0
+            targetZ - currentPosition[2]
         ];
         if (!offset.every(Number.isFinite)) {
             throw new Error('Camera-derived arm target is not finite');
@@ -187,12 +198,19 @@ async function loadCameraArmTarget() {
 
         document.getElementById('camera-target-dx').value = offset[0].toFixed(1);
         document.getElementById('camera-target-dy').value = offset[1].toFixed(1);
-        document.getElementById('camera-target-dz').value = '0.0';
-        latestCameraArmTarget = { offset, predictedX, fixedY, currentPosition };
+        document.getElementById('camera-target-dz').value = offset[2].toFixed(1);
+        latestCameraArmTarget = {
+            offset,
+            predictedX,
+            fixedY,
+            targetZ,
+            currentPosition
+        };
         sendButton.disabled = cameraArmCommandInProgress;
-        status.textContent = `Target delta ready. Current tool Z ${currentPosition[2].toFixed(1)} mm will be preserved.`;
+        status.textContent = `Target Z ${targetZ.toFixed(1)} mm; live DH-calibrated Z ${currentPosition[2].toFixed(1)} mm gives ΔZ ${offset[2].toFixed(1)} mm.`;
         return true;
     } catch (error) {
+        clearDeltas();
         status.textContent = `Unable to calculate arm target: ${error.message}`;
         return false;
     } finally {
@@ -246,10 +264,12 @@ async function sendCameraArmCommand() {
                 `Joint change limit exceeded: ${violations.map(item => `J${item.joint} ${item.delta_degrees.toFixed(1)}°`).join(', ')}`
             );
         }
+        const previousPoints = preview.current_points;
+        const previousJointDegrees = preview.current_joint_degrees;
 
         const [dx, dy, dz] = pose.offset;
         if (!window.confirm(
-            `Move the gripper by ΔX ${dx.toFixed(1)} mm, ΔY ${dy.toFixed(1)} mm, ΔZ ${dz.toFixed(1)} mm; +Z direction (${direction.join(', ')}), roll ${rollDegrees.toFixed(1)}°?`
+            `Move the gripper by ΔX ${dx.toFixed(1)} mm, ΔY ${dy.toFixed(1)} mm, ΔZ ${dz.toFixed(1)} mm to target Z ${latestCameraArmTarget.targetZ.toFixed(1)} mm; +Z direction (${direction.join(', ')}), roll ${rollDegrees.toFixed(1)}°?`
         )) {
             status.textContent = 'Arm command cancelled.';
             return;
@@ -262,7 +282,7 @@ async function sendCameraArmCommand() {
             throw new Error(result.error || 'Unable to send arm command');
         }
         status.textContent = 'Arm reached the camera-derived target.';
-        await loadRobotPose();
+        await loadRobotPose({ previousPoints, previousJointDegrees });
         await loadCameraArmTarget();
     } catch (error) {
         status.textContent = `Unable to send arm command: ${error.message}`;
@@ -512,21 +532,25 @@ function updateSpeedLabel(motorId, value) {
         }
         initializeMotorDegreeSliders();
 
-        function jogCartesian(axis, direction) {
+        async function jogCartesian(axis, direction) {
             const step = document.getElementById('cartesian-step-' + axis).value;
             const query = new URLSearchParams({
                 axis,
                 direction: String(direction),
                 step_mm: step
             });
-            postRequest('/cartesian-jog?' + query)
-                .then(async response => {
-                    if (!response.ok) {
-                        const result = await response.json();
-                        throw new Error(result.error);
-                    }
-                })
-                .catch(error => alert('Unable to jog Cartesian axis: ' + error.message));
+            const previousPoints = armPoints.map(point => [...point]);
+            const previousJointDegrees = currentJointDegrees.slice();
+            try {
+                const response = await postRequest('/cartesian-jog?' + query);
+                const result = await response.json();
+                if (!response.ok) {
+                    throw new Error(result.error || 'Unable to jog Cartesian axis');
+                }
+                await loadRobotPose({ previousPoints, previousJointDegrees });
+            } catch (error) {
+                alert('Unable to jog Cartesian axis: ' + error.message);
+            }
         }
         function updateCartesianStepLabel(axis, value) {
             document.getElementById('cartesian-step-value-' + axis).value =
@@ -553,6 +577,8 @@ function updateSpeedLabel(motorId, value) {
         const dhParameters = robotPageConfig.dhParameters;
         let currentJointDegrees = Array(6).fill(0);
         let predictedJointDegrees = null;
+        let poseComparisonLabel = 'Preview q (°)';
+        let motorPositionRefreshTimer = null;
         const defaultCamera = {
             azimuth: Math.PI / 4,
             elevation: Math.atan(1 / Math.sqrt(2))
@@ -615,6 +641,8 @@ Joint angles · ${joints}`;
         }
 
         function renderSegmentDetails() {
+            document.getElementById('pose-comparison-heading').textContent =
+                poseComparisonLabel;
             document.getElementById('segment-details-body').innerHTML =
                 dhParameters.map(([alpha, a, thetaOffset, d], index) => {
                     const predicted = predictedJointDegrees
@@ -765,20 +793,20 @@ ${inverseKinematicsFormula}
                 const minY = Math.min(...ys), maxY = Math.max(...ys);
                 const spanX = Math.max(maxX - minX, 1);
                 const spanY = Math.max(maxY - minY, 1);
-                const padding = 48;
-                const scale = Math.min((640 - padding * 2) / spanX, (420 - padding * 2) / spanY);
+                const padding = 34;
+                const scale = Math.min((640 - padding * 2) / spanX, (220 - padding * 2) / spanY);
                 const centerX = (minX + maxX) / 2;
                 const centerY = (minY + maxY) / 2;
                 const screenPoint = ([x, y]) => [
                     320 + (x - centerX) * scale,
-                    210 - (y - centerY) * scale
+                    110 - (y - centerY) * scale
                 ];
                 const screenArm = projectedArm.map(screenPoint);
                 const pointsAttribute = screenArm.map(point => point.join(',')).join(' ');
-                let drawing = '<rect x="0" y="0" width="640" height="420" rx="8" fill="#fafafa"/>';
+                let drawing = '<rect x="0" y="0" width="640" height="220" rx="8" fill="#fafafa"/>';
                 for (let index = 1; index < 10; index++) {
-                    const x = index * 64, y = index * 42;
-                    drawing += `<path d="M ${x} 0 V 420 M 0 ${y} H 640" stroke="#eeeeF2" stroke-width="1"/>`;
+                    const x = index * 64, y = index * 22;
+                    drawing += `<path d="M ${x} 0 V 220 M 0 ${y} H 640" stroke="#eeeeF2" stroke-width="1"/>`;
                 }
                 drawing += `<polyline points="${pointsAttribute}" fill="none" stroke="#007aff" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>`;
                 screenArm.forEach((point, index) => {
@@ -810,7 +838,7 @@ ${inverseKinematicsFormula}
                     drawing += `<path d="M ${target[0] - 15} ${target[1]} H ${target[0] + 15} M ${target[0]} ${target[1] - 15} V ${target[1] + 15}" stroke="#ff3b30" stroke-width="2"/>`;
                 }
                 drawing += renderAxisDirections(view);
-                drawing += `<text x="14" y="402" fill="#636366" font-size="13">${view.axes} · mm</text>`;
+                drawing += `<text x="14" y="204" fill="#636366" font-size="13">${view.axes} · mm</text>`;
                 svg.innerHTML = drawing;
             });
         }
@@ -929,6 +957,9 @@ ${inverseKinematicsFormula}
         function invalidateApproachPreview() {
             approachPreviewKey = null;
             applyApproachButton.disabled = true;
+            poseComparisonLabel = 'Preview q (°)';
+            document.getElementById('pose-comparison-label').textContent =
+                'Target pose (preview)';
             const status = document.getElementById('approach-status');
             status.classList.remove('warning');
             status.textContent = 'Pose changed. Preview the new target before applying it.';
@@ -970,6 +1001,9 @@ ${inverseKinematicsFormula}
                 armPoints = result.current_points;
                 predictedArmPoints = result.predicted_points;
                 predictedJointDegrees = result.predicted_joint_degrees;
+                poseComparisonLabel = 'Preview q (°)';
+                document.getElementById('pose-comparison-label').textContent =
+                    'Target pose (preview)';
                 currentJointDegrees = result.current_joint_degrees;
                 targetPoint = result.target_xyz;
                 renderCalculationDetails(result, offset);
@@ -995,6 +1029,9 @@ ${inverseKinematicsFormula}
                 predictedArmPoints = null;
                 predictedJointDegrees = null;
                 targetPoint = null;
+                poseComparisonLabel = 'Preview q (°)';
+                document.getElementById('pose-comparison-label').textContent =
+                    'Target pose (preview)';
                 renderCalculationDetails(null);
                 renderSegmentDetails();
                 status.classList.remove('warning');
@@ -1026,6 +1063,8 @@ ${inverseKinematicsFormula}
             }
 
             const status = document.getElementById('approach-status');
+            const previousPoints = armPoints.map(point => [...point]);
+            const previousJointDegrees = currentJointDegrees.slice();
             applyApproachButton.disabled = true;
             status.textContent = 'Applying gripper pose…';
             try {
@@ -1039,7 +1078,7 @@ ${inverseKinematicsFormula}
                 }
                 approachPreviewKey = null;
                 status.textContent = 'Applied gripper pose.';
-                await loadRobotPose();
+                await loadRobotPose({ previousPoints, previousJointDegrees });
             } catch (error) {
                 status.textContent = `Unable to apply gripper pose: ${error.message}`;
             }
@@ -1198,6 +1237,8 @@ ${inverseKinematicsFormula}
                 for (const [index, command] of commands.entries()) {
                     activeCommand = index + 1;
                     let response;
+                    let previousPoints = armPoints.map(point => [...point]);
+                    let previousJointDegrees = currentJointDegrees.slice();
                     if (command.type === 'close-gripper') {
                         approachSequenceStatus.textContent =
                             `Command ${activeCommand} of ${commands.length}: closing gripper…`;
@@ -1217,6 +1258,8 @@ ${inverseKinematicsFormula}
                                 preview.error || 'Unable to preview gripper pose'
                             );
                         }
+                        previousPoints = preview.current_points;
+                        previousJointDegrees = preview.current_joint_degrees;
                         const violations = preview.joint_limit_violations || [];
                         if (violations.length) {
                             const details = violations
@@ -1243,6 +1286,7 @@ ${inverseKinematicsFormula}
                                 : 'Unable to move arms')
                         );
                     }
+                    await loadRobotPose({ previousPoints, previousJointDegrees });
                     completedCommands++;
                     approachSequenceStatus.textContent =
                         `Command ${activeCommand} of ${commands.length} complete.`;
@@ -1258,20 +1302,20 @@ ${inverseKinematicsFormula}
                 approachSequenceStatus.textContent =
                     `Sequence stopped at command ${activeCommand} of ${commands.length}: ${error.message} No later commands were sent.`;
             } finally {
-                if (completedCommands > 0) {
-                    await loadRobotPose();
-                }
                 approachSequenceRunning = false;
                 updateApproachSequenceControls();
             }
         });
         updateApproachSequenceControls();
 
-        async function loadRobotPose() {
+        async function loadRobotPose({ previousPoints = null, previousJointDegrees = null } = {}) {
             const status = document.getElementById('pose-status');
             status.textContent = 'Reading live robot pose…';
             predictedArmPoints = null;
             predictedJointDegrees = null;
+            poseComparisonLabel = 'Preview q (°)';
+            document.getElementById('pose-comparison-label').textContent =
+                'Target pose (preview)';
             targetPoint = null;
             const targetStatus = document.getElementById('target-status');
             targetStatus.classList.remove('warning');
@@ -1279,8 +1323,9 @@ ${inverseKinematicsFormula}
             renderCalculationDetails(null);
             renderSegmentDetails();
             renderRobotViews();
-            loadMotorPositions();
-            setInterval(loadMotorPositions, 2000);
+            if (motorPositionRefreshTimer === null) {
+                motorPositionRefreshTimer = window.setInterval(loadMotorPositions, 2000);
+            }
             loadSavedMotorPositionStatus();
             try {
                 const response = await fetch('/robot-state');
@@ -1290,6 +1335,13 @@ ${inverseKinematicsFormula}
                 }
                 armPoints = result.points;
                 currentJointDegrees = result.joint_degrees;
+                if (previousPoints && previousJointDegrees) {
+                    predictedArmPoints = previousPoints.map(point => [...point]);
+                    predictedJointDegrees = previousJointDegrees.slice();
+                    poseComparisonLabel = 'Previous q (°)';
+                    document.getElementById('pose-comparison-label').textContent =
+                        'Previous pose';
+                }
                 const confirmButton = document.getElementById('confirm-calibration-button');
                 if (confirmButton) {
                     confirmButton.hidden = true;
@@ -1299,7 +1351,9 @@ ${inverseKinematicsFormula}
                     result.xyz,
                     result.joint_degrees
                 );
+                await loadMotorPositions();
                 renderRobotViews();
+                await loadCameraArmTarget();
                 return true;
             } catch (error) {
                 status.textContent = `Reference pose shown; live pose unavailable: ${error.message}`;
@@ -1330,6 +1384,9 @@ ${inverseKinematicsFormula}
                 }
                 predictedArmPoints = null;
                 predictedJointDegrees = null;
+                poseComparisonLabel = 'Preview q (°)';
+                document.getElementById('pose-comparison-label').textContent =
+                    'Target pose (preview)';
                 targetPoint = null;
                 document.getElementById('target-status').textContent =
                     'No target preview.';
@@ -1389,6 +1446,9 @@ ${inverseKinematicsFormula}
             predictedArmPoints = null;
             predictedJointDegrees = null;
             targetPoint = null;
+            poseComparisonLabel = 'Preview q (°)';
+            document.getElementById('pose-comparison-label').textContent =
+                'Target pose (preview)';
             renderCalculationDetails(null);
             renderSegmentDetails();
             renderRobotViews();
@@ -1407,6 +1467,9 @@ ${inverseKinematicsFormula}
                 armPoints = result.current_points;
                 predictedArmPoints = result.predicted_points;
                 targetPoint = result.target_xyz;
+                poseComparisonLabel = 'Preview q (°)';
+                document.getElementById('pose-comparison-label').textContent =
+                    'Target pose (preview)';
                 currentJointDegrees = result.current_joint_degrees;
                 predictedJointDegrees = result.predicted_joint_degrees;
                 renderCalculationDetails(result, offset);
@@ -1442,6 +1505,9 @@ ${inverseKinematicsFormula}
                 predictedArmPoints = null;
                 predictedJointDegrees = null;
                 targetPoint = null;
+                poseComparisonLabel = 'Preview q (°)';
+                document.getElementById('pose-comparison-label').textContent =
+                    'Target pose (preview)';
                 renderCalculationDetails(null);
                 renderSegmentDetails();
                 targetStatus.classList.remove('warning');
@@ -1458,9 +1524,13 @@ ${inverseKinematicsFormula}
             const targetStatus = document.getElementById('target-status');
             targetStatus.classList.remove('warning');
             targetStatus.textContent = 'No target preview.';
+                poseComparisonLabel = 'Preview q (°)';
+                document.getElementById('pose-comparison-label').textContent =
+                    'Target pose (preview)';
             renderSegmentDetails();
             renderRobotViews();
         });
 
         renderSegmentDetails();
         renderRobotViews();
+        loadRobotPose();

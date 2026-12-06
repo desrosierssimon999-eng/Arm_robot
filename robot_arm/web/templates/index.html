@@ -10,9 +10,22 @@
 
 </head>
 <body>
-    <div class="container">
-        <h1>Remote Control</h1>
-        <p class="mode-badge">Control mode: {{ robot_mode|upper }}</p>
+    <header class="dashboard-header">
+        <div class="dashboard-title">
+            <h1>Pi Motor Control</h1>
+            <p class="mode-badge">Control mode: {{ robot_mode|upper }}</p>
+        </div>
+        <section class="software-stop-panel" aria-label="Software stop controls">
+            <p class="software-stop-warning">Software CAN stop only — not safety-rated. No physical E-stop is installed.</p>
+            <p class="pose-status" id="software-stop-status" role="status">{% if software_stop_latched %}Software stop is latched.{% else %}Software stop is clear.{% endif %}</p>
+            <div class="safety-actions">
+                <button class="btn btn-stop" type="button" onclick="postAction('/stop')">SOFTWARE STOP (CAN) 🛑</button>
+                <button class="visual-button secondary" type="button" onclick="resetSoftwareStop()">Reset</button>
+            </div>
+        </section>
+    </header>
+    <main class="container">
+        <div class="dashboard-grid">
         <section class="visual-card camera-follow-panel" aria-label="Bottle camera tracking">
             <div class="visual-heading">
                 <h2>Bottle camera</h2>
@@ -24,47 +37,50 @@
                 {% else %}
                 <div class="camera-preview-placeholder" id="camera-preview-placeholder">Camera preview is available in hardware mode.</div>
                 {% endif %}
-                <dl class="camera-metrics">
-                    <div><dt>Y position</dt><dd id="camera-y-position">{{ '%.1f'|format(camera_fixed_y) }} mm</dd></div>
-                    <div><dt>Servo angle</dt><dd id="camera-servo-angle">—</dd></div>
-                    <div><dt>Camera angle</dt><dd id="camera-optical-angle">—</dd></div>
-                    <div><dt>Predicted X</dt><dd id="camera-predicted-x">—</dd></div>
-                </dl>
-            </div>
-            <p class="pose-status" id="camera-follow-status" role="status" aria-live="polite">{% if camera_available %}Starting camera preview…{% else %}Camera controls are unavailable in simulation mode.{% endif %}</p>
-            <section class="camera-arm-target" id="camera-arm-target" data-dh-zero-active="{{ 'true' if calibration.state == 'active' else 'false' }}" aria-label="Camera-derived arm target">
-                <h3>Arm target from camera position</h3>
-                <p class="pose-status" id="camera-dh-reminder" role="status" {% if calibration.state == 'active' %}hidden{% endif %}>Capture or confirm DH zero calibration before calculating or sending an arm target.</p>
-                <div id="camera-arm-target-controls" {% if calibration.state != 'active' %}hidden{% endif %}>
-                    <p class="control-hint">Target is the predicted X and fixed camera Y at the arm’s current Z. Delta values refresh from the live arm pose.</p>
-                    <div class="camera-target-deltas">
-                        <div><span>ΔX (mm)</span><output id="camera-target-dx">—</output></div>
-                        <div><span>ΔY (mm)</span><output id="camera-target-dy">—</output></div>
-                        <div><span>ΔZ (mm)</span><output id="camera-target-dz">0.0</output></div>
-                    </div>
-                    <div class="camera-tool-pose-fields">
-                        <fieldset>
-                            <legend>Gripper +Z direction (base XYZ)</legend>
-                            <label>X<input id="camera-tool-direction-x" type="number" step="any" value="0" required></label>
-                            <label>Y<input id="camera-tool-direction-y" type="number" step="any" value="0" required></label>
-                            <label>Z<input id="camera-tool-direction-z" type="number" step="any" value="1" required></label>
-                        </fieldset>
-                        <label class="camera-roll-field" for="camera-tool-roll">Roll around direction (°)<input id="camera-tool-roll" type="number" step="any" value="0" required></label>
-                    </div>
-                    <button class="visual-button" id="send-camera-arm-command" type="button" disabled>Send arm command</button>
-                    <p class="pose-status" id="camera-arm-target-status" role="status" aria-live="polite">Waiting for a camera prediction and live pose.</p>
+                <div class="camera-side-panel">
+                    <dl class="camera-metrics">
+                        <div><dt>Y position</dt><dd id="camera-y-position">{{ '%.1f'|format(camera_fixed_y_mm) }} mm</dd></div>
+                        <div><dt>Servo angle</dt><dd id="camera-servo-angle">—</dd></div>
+                        <div><dt>Camera angle</dt><dd id="camera-optical-angle">—</dd></div>
+                        <div><dt>Predicted X</dt><dd id="camera-predicted-x">—</dd></div>
+                    </dl>
+                    <p class="pose-status" id="camera-follow-status" role="status" aria-live="polite">{% if camera_available %}Starting camera preview…{% else %}Camera controls are unavailable in simulation mode.{% endif %}</p>
+                    <section class="camera-arm-target" id="camera-arm-target" data-dh-zero-active="{{ 'true' if calibration.state == 'active' else 'false' }}" aria-label="Camera-derived arm target">
+                        <h3>Arm target from camera position</h3>
+                        <p class="pose-status" id="camera-dh-reminder" role="status" {% if calibration.state == 'active' %}hidden{% endif %}>Capture or confirm DH zero calibration before calculating or sending an arm target.</p>
+                        <div id="camera-arm-target-controls" {% if calibration.state != 'active' %}hidden{% endif %}>
+                            <p class="control-hint">Target uses predicted X, fixed camera Y, and absolute Z {{ '%.1f'|format(camera_arm_target_z) }} mm. Delta values are calculated from the live DH-calibrated arm pose.</p>
+                            <div class="camera-target-deltas">
+                                <div><span>ΔX (mm)</span><output id="camera-target-dx">—</output></div>
+                                <div><span>ΔY (mm)</span><output id="camera-target-dy">—</output></div>
+                                <div><span>ΔZ (mm)</span><output id="camera-target-dz">—</output></div>
+                            </div>
+                            <div class="camera-tool-pose-fields">
+                                <fieldset>
+                                    <legend>Gripper +Z direction (base XYZ)</legend>
+                                    <label>X<input id="camera-tool-direction-x" type="number" step="any" value="0" required></label>
+                                    <label>Y<input id="camera-tool-direction-y" type="number" step="any" value="0" required></label>
+                                    <label>Z<input id="camera-tool-direction-z" type="number" step="any" value="1" required></label>
+                                </fieldset>
+                                <label class="camera-roll-field" for="camera-tool-roll">Roll around direction (°)<input id="camera-tool-roll" type="number" step="any" value="0" required></label>
+                            </div>
+                            <button class="visual-button" id="send-camera-arm-command" type="button" disabled>Send arm command</button>
+                            <p class="pose-status" id="camera-arm-target-status" role="status" aria-live="polite">Waiting for a camera prediction and live pose.</p>
+                        </div>
+                    </section>
                 </div>
-            </section>
+            </div>
         </section>
         <div class="tool-and-calibration-controls">
             <section class="visual-card calibration-card" aria-label="DH zero calibration">
-                <h2>DH Zero Calibration</h2>
-                <div class="calibration-actions">
-                    <button class="visual-button secondary" type="button" onclick="calibrateZeroPose()">Capture DH zero</button>
-                    <button class="visual-button secondary" id="save-motor-position-button" type="button" onclick="saveCurrentMotorPosition()">Save position</button>
-                    <button class="visual-button" id="set-saved-motor-position" type="button" onclick="setSavedMotorPosition()" disabled>Set saved position</button>
+                <div class="calibration-heading">
+                    <h2>DH Zero Calibration</h2>
+                    <div class="calibration-actions">
+                        <button class="visual-button secondary" type="button" onclick="calibrateZeroPose()">Capture DH zero</button>
+                        <button class="visual-button secondary" id="save-motor-position-button" type="button" onclick="saveCurrentMotorPosition()">Save position</button>
+                        <button class="visual-button" id="set-saved-motor-position" type="button" onclick="setSavedMotorPosition()" disabled>Set saved position</button>
+                    </div>
                 </div>
-                <p class="pose-status" id="saved-motor-position-status" role="status">Checking for a saved motor position…</p>
                 {% if calibration.state == 'confirmation_required' %}
                 <p class="pose-status" id="pose-status" role="status">A saved calibration is available but is not active. Verify the arm is at its mechanical DH zero before confirming it for this run.</p>
                 <button class="visual-button" id="confirm-calibration-button" type="button" onclick="confirmSavedCalibration()">Confirm saved calibration for this run</button>
@@ -73,6 +89,7 @@
                 {% else %}
                 <p class="pose-status" id="pose-status" role="status">Reference model, not measured: all six joint angles are 0°. Align the arm to DH zero, then capture encoder offsets; this does not move the motors. A saved calibration must be confirmed after each app restart.</p>
                 {% endif %}
+                <p class="pose-status" id="saved-motor-position-status" role="status">Checking for a saved motor position…</p>
             </section>
             <div class="tool-control-stack">
             <section class="visual-card approach-sequence-panel" aria-label="Gripper approach sequence">
@@ -186,8 +203,8 @@
             </section>
             </div>
         </div>
-        <section class="manual-controls" aria-label="Single motor controls">
-            <h2>Single motor controls</h2>
+        <section class="manual-controls visual-card" aria-label="Single motor controls">
+            <div class="visual-heading"><h2>Single Motor Controls &amp; Claw</h2></div>
             <p class="control-hint">Arm-joint increments can be set up to {{ joint_increment_max_degrees }}°. Large increments can cause substantial movement; clear the workspace before jogging.</p>
             <div class="manual-control-layout">
                 <section class="joint-controls-grid" aria-label="Joint motor controls">
@@ -292,8 +309,8 @@
                     <div class="motor-card compact-control-card">
                         <div class="motor-title">Claw (PCA9685 Servo)</div>
                         <div class="btn-group">
-                            <button class="btn" onclick="postAction('/open')">OPEN 🟢</button>
-                            <button class="btn" onclick="postAction('/close')">CLOSE 🔴</button>
+                            <button class="btn btn-open" onclick="postAction('/open')">OPEN 🟢</button>
+                            <button class="btn btn-close" onclick="postAction('/close')">CLOSE 🔴</button>
                         </div>
                         <label class="speed-control" for="speed-7"><span>Speed</span><output id="speed-value-7">{{ speed_percent['motor7'] }}%</output></label>
                         <input class="speed-slider" id="speed-7" type="range" min="10" max="100" step="1" value="{{ speed_percent['motor7'] }}" aria-label="Claw speed" oninput="updateSpeedLabel(7, this.value)" onchange="setSpeed(7, this.value)">
@@ -304,7 +321,7 @@
             </div>
         </section>
 
-        <section class="visual-card" aria-label="Live motor positions">
+        <section class="visual-card motor-position-panel" aria-label="Live motor positions">
             <div class="visual-heading">
                 <h2>Motor positions</h2>
                 <button class="visual-button secondary" type="button" onclick="loadMotorPositions()">Refresh positions</button>
@@ -333,7 +350,8 @@
             <p class="pose-status" id="motor-position-status" role="status">Waiting for the first position read.</p>
         </section>
 
-        <section class="visual-card" aria-label="Robot visualizer">
+        <div class="robot-visualizer">
+        <section class="visual-card robot-model-card" aria-label="Robot visualizer">
             <div class="visual-heading">
                 <h2>DH Robot Model &amp; Target Point</h2>
                 <div class="visual-heading-actions">
@@ -341,23 +359,25 @@
                 </div>
             </div>
             <div class="visual-grid">
-                <div class="view-card"><h3>Top view · X / Y (Z collapsed)</h3><svg class="robot-view" id="view-top" viewBox="0 0 640 420" role="img" aria-label="Top view of the robot; vertical height is hidden"></svg></div>
-                <div class="view-card"><h3>Front view · X / Z</h3><svg class="robot-view" id="view-front" viewBox="0 0 640 420" role="img" aria-label="Front view of the robot"></svg></div>
-                <div class="view-card"><h3>Side view · Y / Z</h3><svg class="robot-view" id="view-side" viewBox="0 0 640 420" role="img" aria-label="Side view of the robot"></svg></div>
+                <div class="view-card"><h3>Top view · X / Y (Z collapsed)</h3><svg class="robot-view" id="view-top" viewBox="0 0 640 220" role="img" aria-label="Top view of the robot; vertical height is hidden"></svg></div>
+                <div class="view-card"><h3>Front view · X / Z</h3><svg class="robot-view" id="view-front" viewBox="0 0 640 220" role="img" aria-label="Front view of the robot"></svg></div>
+                <div class="view-card"><h3>Side view · Y / Z</h3><svg class="robot-view" id="view-side" viewBox="0 0 640 220" role="img" aria-label="Side view of the robot"></svg></div>
                 <div class="view-card">
                     <div class="view-card-heading">
                         <h3>3D isometric view</h3>
                         <button class="visual-button secondary view-reset" id="reset-3d-view" type="button">Reset view</button>
                     </div>
-                    <svg class="robot-view rotatable-view" id="view-3d" viewBox="0 0 640 420" role="img" tabindex="0" aria-label="Rotatable 3D view of the robot. Drag to rotate or focus and use the arrow keys."></svg>
+                    <svg class="robot-view rotatable-view" id="view-3d" viewBox="0 0 640 220" role="img" tabindex="0" aria-label="Rotatable 3D view of the robot. Drag to rotate or focus and use the arrow keys."></svg>
                 </div>
             </div>
             <p class="view-hint">Axis arrows show the positive base-frame directions. Drag the 3D view to rotate it, use arrow keys when it is focused, or select Reset view. Top view projects away Z, so joints at different heights can overlap. In the zero-angle reference pose, J2 and J3 share X/Y but are 260.986 mm apart in Z. The lines join DH frame origins; they are not the physical link surfaces or joint rotation axes. Use the front and side views to see vertical separation.</p>
             <div class="visual-legend" aria-label="Robot pose legend">
                 <span class="legend-item"><span class="legend-swatch legend-current"></span>Current pose</span>
-                <span class="legend-item"><span class="legend-swatch legend-predicted"></span>Predicted pose (not moved)</span>
+                <span class="legend-item"><span class="legend-swatch legend-predicted"></span><span id="pose-comparison-label">Target pose (preview)</span></span>
                 <span class="legend-item"><span class="legend-swatch legend-target"></span>Desired target</span>
             </div>
+            </section>
+            <section class="visual-card dh-target-panel" aria-label="DH parameters and target preview">
             <section class="segment-details" aria-label="DH segment details">
                 <h3>DH parameter table: segment dimensions, offsets &amp; angles</h3>
                 <div class="segment-table-scroll">
@@ -370,7 +390,7 @@
                                 <th scope="col">α (°)</th>
                                 <th scope="col">θ offset (°)</th>
                                 <th scope="col">Current q (°)</th>
-                                <th scope="col">Preview q (°)</th>
+                                <th scope="col" id="pose-comparison-heading">Preview q (°)</th>
                             </tr>
                         </thead>
                         <tbody id="segment-details-body"></tbody>
@@ -396,14 +416,9 @@
                 <button class="visual-button secondary" id="clear-target" type="button">Clear target</button>
             </div>
         </section>
-
-        <section class="software-stop-panel" aria-label="Software stop controls">
-            <p class="software-stop-warning">Software CAN stop only — not safety-rated, does not isolate motor power, and is not a hardwired emergency stop. No physical E-stop is installed.</p>
-            <p class="pose-status" id="software-stop-status" role="status">{% if software_stop_latched %}Software stop is latched.{% else %}Software stop is clear.{% endif %}</p>
-            <button class="btn btn-stop" type="button" onclick="postAction('/stop')">SOFTWARE STOP (CAN) 🛑</button>
-            <button class="visual-button secondary" type="button" onclick="resetSoftwareStop()">Reset software stop</button>
-        </section>
-    </div>
+        </div>
+        </div>
+    </main>
     <script type="application/json" id="robot-config">{{ robot_page_config|tojson }}</script>
     <script src="{{ url_for('static', filename='app.js') }}" defer></script>
 </body>

@@ -8,6 +8,13 @@ from pathlib import Path
 from .kinematics import DH_PARAMETERS
 
 
+CAMERA_MODEL_LENGTH_TO_MM = 10.0
+
+
+def camera_model_length_to_mm(value):
+    return float(value) * CAMERA_MODEL_LENGTH_TO_MM
+
+
 @dataclass(frozen=True)
 class RobotConfig:
     dh_parameters: tuple = DH_PARAMETERS
@@ -36,11 +43,16 @@ class RobotConfig:
     camera_servo_direction: int = 1
     camera_servo_clockwise_angle_sign: int = 1
     camera_fixed_y: float = -25.0
+    camera_arm_target_z: float = 240.0
     calibration_path: Path = Path("data/calibration.json")
     saved_motor_positions_path: Path = Path("data/saved_motor_positions.json")
     mode: str = "hardware"
     web_host: str = "127.0.0.1"
     web_port: int = 5000
+
+    @property
+    def camera_fixed_y_mm(self):
+        return camera_model_length_to_mm(self.camera_fixed_y)
 
     def __post_init__(self):
         if len(self.joint_gear_ratios) != 6 or any(
@@ -102,6 +114,8 @@ class RobotConfig:
             raise ValueError("CAMERA_SERVO_CLOCKWISE_ANGLE_SIGN must be 1 or -1")
         if not math.isfinite(self.camera_fixed_y):
             raise ValueError("CAMERA_FIXED_Y must be finite")
+        if not math.isfinite(self.camera_arm_target_z):
+            raise ValueError("CAMERA_ARM_TARGET_Z must be finite")
         if not self.can_channel:
             raise ValueError("CAN_CHANNEL must not be empty")
 
@@ -129,11 +143,13 @@ class RobotConfig:
                 os.getenv("CAMERA_SERVO_CLOCKWISE_ANGLE_SIGN", "1")
             )
             camera_fixed_y = float(os.getenv("CAMERA_FIXED_Y", "-15"))
+            camera_arm_target_z = float(os.getenv("CAMERA_ARM_TARGET_Z", "240"))
         except ValueError as error:
             raise ValueError(
                 "WEB_PORT, CAN_BITRATE, SERVO_CHANNEL, CAMERA_SERVO_CHANNEL, "
                 "CAMERA_SERVO_DIRECTION, and CAMERA_SERVO_CLOCKWISE_ANGLE_SIGN "
-                "must be integers; CAMERA_FIXED_Y must be numeric"
+                "must be integers; CAMERA_FIXED_Y and CAMERA_ARM_TARGET_Z "
+                "must be numeric"
             ) from error
 
         return cls(
@@ -147,6 +163,7 @@ class RobotConfig:
             camera_servo_direction=camera_servo_direction,
             camera_servo_clockwise_angle_sign=camera_servo_clockwise_angle_sign,
             camera_fixed_y=camera_fixed_y,
+            camera_arm_target_z=camera_arm_target_z,
             calibration_path=Path(
                 os.getenv(
                     "ROBOT_CALIBRATION_PATH",

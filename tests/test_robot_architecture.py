@@ -118,6 +118,7 @@ def test_hardware_camera_servo_uses_separate_pca9685_channel():
     assert config.camera_servo_channel == 14
     assert config.servo_channel == 15
     assert config.camera_fixed_y == -25.0
+    assert config.camera_arm_target_z == 240.0
 
     with pytest.raises(ValueError, match="separate PCA9685 channels"):
         RobotConfig(
@@ -176,6 +177,7 @@ def test_camera_api_reports_simulation_unavailable_and_protects_toggle(tmp_path)
         status = client.get("/api/v1/camera/status")
         assert status.status_code == 200
         assert status.get_json()["available"] is False
+        assert status.get_json()["arm_target_z"] == 240.0
 
         missing_token = client.post(
             "/api/v1/camera/follow",
