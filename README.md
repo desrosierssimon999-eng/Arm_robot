@@ -100,6 +100,27 @@ existing YOLO/OpenCV/ServoKit hardware dependencies. Camera control is only
 available in hardware mode and remains subject to hardware-mode authentication
 and loopback binding requirements.
 
+## M1 KY-003 homing scan
+
+`explo/ky003_home.py` scans MKS motor 1 using the active-low KY-003 sensor on
+BCM GPIO 17. It seeks in 10° chunks while polling the sensor, backs off 2°,
+re-approaches in 0.5° steps, records both sensor edges, and moves M1 to the
+window midpoint. It prints edge, midpoint, joint-angle, and raw motor positions.
+
+The scan requires explicit hardware mode and a deliberate confirmation:
+
+```sh
+export ROBOT_MODE=hardware
+export HOME_SCAN_DIRECTION=1
+python explo/ky003_home.py --confirm
+```
+
+`HOME_SCAN_DIRECTION` accepts `1` or `-1`. Tune `HOME_SCAN_SPEED_DEG_PER_SEC`,
+`HOME_COARSE_STEP_DEGREES`, `HOME_BACKOFF_DEGREES`, and
+`HOME_FINE_STEP_DEGREES` to the installation. Travel limits default to 180° for
+the initial seek and 45° for edge searches; both are configurable. Verify the
+scan direction and clear the arm path before enabling the hardware.
+
 Hardware mode must be selected explicitly and requires the existing
 `mks_servo_can` and Adafruit ServoKit hardware dependencies in the selected
 Python environment:
