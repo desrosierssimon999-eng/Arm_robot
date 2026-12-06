@@ -5,6 +5,8 @@ import asyncio
 from dataclasses import dataclass
 import math
 import os
+from pathlib import Path
+import sys
 import time
 
 
@@ -390,6 +392,9 @@ async def run_home_scan(settings, config, gpio, output=print):
 def main():
     import RPi.GPIO as GPIO
 
+    project_root = str(Path(__file__).resolve().parents[1])
+    if project_root not in sys.path:
+        sys.path.insert(0, project_root)
     from robot_arm.config import RobotConfig
 
     parser = argparse.ArgumentParser(
