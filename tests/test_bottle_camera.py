@@ -30,7 +30,7 @@ class FakeBox:
 @pytest.mark.parametrize(
     ("device", "camera_index", "expected"),
     [
-        (None, None, "/dev/video1"),
+        (None, None, "/dev/video3"),
         ("/dev/v4l/by-id/example", None, "/dev/v4l/by-id/example"),
         ("/dev/video1", 0, 0),
     ],
@@ -112,6 +112,145 @@ def test_tilt_configuration_validates_and_accepts_overrides(monkeypatch):
         RobotConfig(camera_tilt_servo_channel=16)
 
 
+def test_second_camera_configuration_rejects_conflicts_and_invalid_settings(monkeypatch, tmp_path):
+    config = RobotConfig(mode="hardware")
+    assert (config.camera_device, config.camera2_device) == ("/dev/video3", "/dev/video1")
+    assert (config.camera2_servo_channel, config.camera2_servo_direction) == (0, -1)
+    monkeypatch.setenv("CAMERA2_DEVICE", "/dev/video8")
+    monkeypatch.setenv("CAMERA2_SERVO_CHANNEL", "7")
+    monkeypatch.setenv("CAMERA2_SERVO_DIRECTION", "1")
+    override = RobotConfig.from_env()
+    assert (override.camera2_device, override.camera2_servo_channel, override.camera2_servo_direction) == (
+        "/dev/video8", 7, 1
+    )
+    with pytest.raises(ValueError, match="separate PCA9685 channels"):
+        RobotConfig(mode="hardware", camera2_servo_channel=14)
+    with pytest.raises(ValueError, match="CAMERA2_SERVO_CHANNEL"):
+        RobotConfig(camera2_servo_channel=16)
+    with pytest.raises(ValueError, match="CAMERA2_SERVO_DIRECTION"):
+        RobotConfig(camera2_servo_direction=0)
+    with pytest.raises(ValueError, match="CAMERA2_DEVICE"):
+        RobotConfig(camera2_device="")
+    device = tmp_path / "device"
+    device.touch()
+    alias = tmp_path / "alias"
+    alias.symlink_to(device)
+    with pytest.raises(ValueError, match="different devices"):
+        RobotConfig(mode="hardware", camera_device=str(device), camera2_device=str(alias))
+
+
+@pytest.mark.parametrize(
+    ("following", "boxes", "expected_angle"),
+    [
+        (True, [FakeBox(0.9, [400, 20, 500, 140])], 70),
+        (True, [FakeBox(0.9, [100, 20, 200, 140])], 117),
+        (True, [FakeBox(0.9, [310, 20, 330, 140])], 90),
+        (False, [FakeBox(0.9, [400, 20, 500, 140])], 90),
+        (True, [], 90),
+    ],
+)
+def test_camera2_worker_tracks_box_center_without_prediction(
+    monkeypatch, following, boxes, expected_angle
+):
+    from robot_arm.services import bottle_camera
+
+    frame = SimpleNamespace(shape=(480, 640, 3))
+    result = SimpleNamespace(boxes=boxes, plot=lambda: frame)
+    predictions = []
+    detector = SimpleNamespace(predict=lambda **kwargs: predictions.append(kwargs) or [result])
+    opened = []
+    released = []
+    capture = SimpleNamespace(isOpened=lambda: True, release=lambda: released.append(True))
+    cv2 = SimpleNamespace(
+        VideoCapture=lambda device: opened.append(device) or capture,
+        imencode=lambda *args: (True, SimpleNamespace(tobytes=lambda: b"jpeg")),
+        IMWRITE_JPEG_QUALITY=1,
+    )
+
+    class Servo:
+        def __init__(self):
+            self.values = []
+
+        def set_pulse_width_range(self, minimum, maximum):
+            assert (minimum, maximum) == (1000, 2000)
+
+        @property
+        def angle(self):
+            return self.values[-1] if self.values else None
+
+        @angle.setter
+        def angle(self, value):
+            self.values.append(value)
+
+    servo = Servo()
+    channels = []
+    board = SimpleNamespace(servo=lambda channel: channels.append(channel) or servo)
+    service = BottleCameraService(RobotConfig(mode="simulation"), camera_number=2, board=board)
+    if following:
+        service._follow_event.set()
+    overlay = []
+    monkeypatch.setitem(sys.modules, "cv2", cv2)
+    monkeypatch.setattr(bottle_camera.time, "sleep", lambda _: None)
+    monkeypatch.setattr(service, "_capture_frames", lambda _: None)
+    monkeypatch.setattr(service, "_load_models", lambda: (detector, None, None))
+    monkeypatch.setattr(service, "_predict_x", lambda *args: pytest.fail("camera 2 must not predict X"))
+    monkeypatch.setattr(service, "_draw_camera2_overlay", lambda *args: overlay.append(args))
+
+    class Frames:
+        sequence = 0
+        closed = False
+        calls = 0
+
+        def wait_for_frame(self, sequence, timeout):
+            self.calls += 1
+            if self.calls == 1:
+                return frame, 1
+            service._stop_event.set()
+            return None, sequence
+
+        def close(self):
+            self.closed = True
+
+    service._camera_frames = Frames()
+    service._run()
+    assert opened == ["/dev/video1"]
+    assert channels == [0]
+    assert servo.values[0] == 90
+    assert servo.values[-1] is None
+    assert service.status()["error"] is None
+    assert service.status()["servo_angle"] == expected_angle
+    assert "predicted_x" not in service.status()
+    assert predictions[0]["classes"] == [39]
+    assert overlay[0][-1] == ((sum(boxes[0].xyxy[0].tolist()[::2]) / 2,
+                               sum(boxes[0].xyxy[0].tolist()[1::2]) / 2) if boxes else None)
+    assert released == [True]
+
+
+def test_camera2_loads_detector_without_position_model(monkeypatch):
+    service = BottleCameraService(RobotConfig(mode="simulation"), camera_number=2)
+    detector = object()
+    monkeypatch.setitem(sys.modules, "ultralytics", SimpleNamespace(YOLO=lambda path: detector))
+    monkeypatch.setitem(sys.modules, "camera.camera1_pos_inference", None)
+    assert service._load_models() == (detector, None, None)
+
+
+def test_camera2_overlay_uses_horizontal_alignment_only():
+    calls = []
+    texts = []
+    cv2 = SimpleNamespace(
+        line=lambda frame, start, end, color, thickness: calls.append((start, end, color)),
+        circle=lambda *args: None,
+        putText=lambda frame, text, *args: texts.append(text),
+        FONT_HERSHEY_SIMPLEX=0,
+        LINE_AA=0,
+    )
+    BottleCameraService._draw_camera2_overlay(
+        cv2, SimpleNamespace(shape=(480, 640, 3)), 90, (321, 100)
+    )
+    assert calls == [((320, 240), (321, 100), (0, 255, 0))]
+    assert "Horizontal offset: +1.0 px" in texts
+
+
 @pytest.mark.parametrize(
     ("following", "boxes", "expected_pan", "expected_tilt"),
     [
@@ -127,7 +266,9 @@ def test_camera_worker_tracks_bottle_top_and_keeps_model_center(
 ):
     from robot_arm.services import bottle_camera
 
-    service = BottleCameraService(RobotConfig(mode="simulation"))
+    service = BottleCameraService(
+        RobotConfig(mode="simulation", camera_tilt_servo_direction=-1)
+    )
     if following:
         service._follow_event.set()
     frame = SimpleNamespace(shape=(480, 640, 3))
@@ -152,7 +293,8 @@ def test_camera_worker_tracks_bottle_top_and_keeps_model_center(
             self.values.append(value)
 
     servos = [Servo() for _ in range(16)]
-    kit = SimpleNamespace(servo=servos, _pca=SimpleNamespace(deinit=lambda: None))
+    resets = []
+    kit = SimpleNamespace(servo=servos, _pca=SimpleNamespace(deinit=lambda: resets.append(True)))
     capture = SimpleNamespace(isOpened=lambda: True, release=lambda: None)
     cv2 = SimpleNamespace(
         VideoCapture=lambda _: capture,
@@ -192,6 +334,7 @@ def test_camera_worker_tracks_bottle_top_and_keeps_model_center(
     assert servos[15].values[0] == 90
     assert servos[14].values[-1] is None
     assert servos[15].values[-1] is None
+    assert resets == []
     if boxes:
         x1, y1, x2, y2 = boxes[0].xyxy[0].tolist()
         assert model_inputs[0]["bbox_y_center"] == (y1 + y2) / 2

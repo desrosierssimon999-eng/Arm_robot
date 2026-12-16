@@ -28,12 +28,12 @@
         <div class="dashboard-grid">
         <section class="visual-card camera-follow-panel" aria-label="Bottle camera tracking">
             <div class="visual-heading">
-                <h2>Bottle camera</h2>
+                <h2>Bottle camera 1</h2>
                 <button class="visual-button" id="camera-follow-toggle" type="button" aria-pressed="false" {% if not camera_available %}disabled{% endif %}>Start bottle following</button>
             </div>
             <div class="camera-preview-layout">
                 {% if camera_available %}
-                <img class="camera-preview" id="camera-preview" src="{{ url_for('robot_api.camera_preview_stream') }}" alt="Live camera preview with bottle tracking measurements">
+                <img class="camera-preview" id="camera-preview" src="{{ url_for('robot_api.camera_preview_stream', camera_number=1) }}" alt="Camera 1 preview with bottle tracking measurements">
                 {% else %}
                 <div class="camera-preview-placeholder" id="camera-preview-placeholder">Camera preview is available in hardware mode.</div>
                 {% endif %}
@@ -71,6 +71,26 @@
                     </section>
                 </div>
             </div>
+            <section class="camera2-panel" aria-label="Bottle camera 2 tracking">
+                <div class="visual-heading">
+                    <h2>Bottle camera 2</h2>
+                    <button class="visual-button" id="camera2-follow-toggle" type="button" aria-pressed="false" {% if not camera2_available %}disabled{% endif %}>Start bottle following</button>
+                </div>
+                <div class="camera-preview-layout">
+                    {% if camera2_available %}
+                    <img class="camera-preview" id="camera2-preview" src="{{ url_for('robot_api.camera_preview_stream', camera_number=2) }}" alt="Camera 2 preview with bottle tracking measurements">
+                    {% else %}
+                    <div class="camera-preview-placeholder">Camera preview is available in hardware mode.</div>
+                    {% endif %}
+                    <div class="camera-side-panel">
+                        <dl class="camera-metrics">
+                            <div><dt>Servo angle</dt><dd id="camera2-servo-angle">—</dd></div>
+                        </dl>
+                        <p class="control-hint">Horizontal bottle-center tracking only; no position prediction.</p>
+                        <p class="pose-status" id="camera2-follow-status" role="status" aria-live="polite">{% if camera2_available %}Starting camera preview…{% else %}Camera controls are unavailable in simulation mode.{% endif %}</p>
+                    </div>
+                </div>
+            </section>
         </section>
         <div class="tool-and-calibration-controls">
             <section class="visual-card calibration-card" aria-label="DH zero calibration">

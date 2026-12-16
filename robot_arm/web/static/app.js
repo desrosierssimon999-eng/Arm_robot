@@ -35,15 +35,15 @@ async function postAction(url, body = {}) {
     }
 }
 
-async function loadCameraFollowerStatus() {
-    const status = document.getElementById('camera-follow-status');
-    const toggle = document.getElementById('camera-follow-toggle');
+async function loadCameraFollowerStatus(camera = 'camera') {
+    const status = document.getElementById(`${camera}-follow-status`);
+    const toggle = document.getElementById(`${camera}-follow-toggle`);
     if (!status || !toggle) {
         return;
     }
 
     try {
-        const response = await fetch('/api/v1/camera/status');
+        const response = await fetch(`/api/v1/${camera}/status`);
         const result = await response.json();
         if (!response.ok) {
             throw new Error(result.error || 'Unable to read camera status');
@@ -58,21 +58,25 @@ async function loadCameraFollowerStatus() {
             value !== null && value !== undefined && Number.isFinite(Number(value))
                 ? `${Number(value).toFixed(1)}${unit}`
                 : '—';
-        document.getElementById('camera-y-position').textContent =
-            formatMetric(result.fixed_y_mm, ' mm');
-        document.getElementById('camera-servo-angle').textContent =
+        document.getElementById(`${camera}-servo-angle`).textContent =
             formatMetric(result.servo_angle, '°');
-        document.getElementById('camera-optical-angle').textContent =
-            formatMetric(result.camera_angle, '°');
-        document.getElementById('camera-predicted-x').textContent =
-            formatMetric(result.predicted_x_mm, ' mm');
+        if (camera === 'camera') {
+            document.getElementById('camera-y-position').textContent =
+                formatMetric(result.fixed_y_mm, ' mm');
+            document.getElementById('camera-optical-angle').textContent =
+                formatMetric(result.camera_angle, '°');
+            document.getElementById('camera-predicted-x').textContent =
+                formatMetric(result.predicted_x_mm, ' mm');
+        }
 
         if (result.state === 'unavailable') {
             status.textContent = result.error || 'Camera controls are unavailable.';
         } else if (result.state === 'error') {
             status.textContent = `Camera error: ${result.error || 'unknown error'}`;
         } else if (result.state === 'starting') {
-            status.textContent = 'Starting camera, detector, and position model…';
+            status.textContent = camera === 'camera'
+                ? 'Starting camera, detector, and position model…'
+                : 'Starting camera and detector…';
         } else {
             status.textContent = result.following
                 ? 'Bottle following is active.'
@@ -84,13 +88,13 @@ async function loadCameraFollowerStatus() {
     }
 }
 
-async function toggleCameraFollowing() {
-    const toggle = document.getElementById('camera-follow-toggle');
-    const status = document.getElementById('camera-follow-status');
+async function toggleCameraFollowing(camera) {
+    const toggle = document.getElementById(`${camera}-follow-toggle`);
+    const status = document.getElementById(`${camera}-follow-status`);
     const enabled = toggle.getAttribute('aria-pressed') !== 'true';
     toggle.disabled = true;
     try {
-        const response = await postRequest('/api/v1/camera/follow', { enabled });
+        const response = await postRequest(`/api/v1/${camera}/follow`, { enabled });
         const result = await response.json();
         if (!response.ok) {
             throw new Error(result.error || 'Unable to change bottle following');
@@ -105,15 +109,17 @@ async function toggleCameraFollowing() {
     } catch (error) {
         status.textContent = `Unable to change bottle following: ${error.message}`;
     } finally {
-        await loadCameraFollowerStatus();
+        await loadCameraFollowerStatus(camera);
     }
 }
 
-const cameraFollowToggle = document.getElementById('camera-follow-toggle');
-if (cameraFollowToggle) {
-    cameraFollowToggle.addEventListener('click', toggleCameraFollowing);
-    loadCameraFollowerStatus();
-    window.setInterval(loadCameraFollowerStatus, 1000);
+for (const camera of ['camera', 'camera2']) {
+    const toggle = document.getElementById(`${camera}-follow-toggle`);
+    if (toggle) {
+        toggle.addEventListener('click', () => toggleCameraFollowing(camera));
+        loadCameraFollowerStatus(camera);
+        window.setInterval(() => loadCameraFollowerStatus(camera), 1000);
+    }
 }
 
 let cameraArmTargetReadInProgress = false;

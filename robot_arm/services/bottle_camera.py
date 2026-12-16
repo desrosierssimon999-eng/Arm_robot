@@ -12,6 +12,7 @@ from camera.camera1_calibration import (
     calibrate_offset,
 )
 from ..config import camera_model_length_to_mm
+from ..hardware.pca9685 import Pca9685Board
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -70,9 +71,15 @@ class LatestFrameStore:
 
 
 class BottleCameraService:
-    def __init__(self, config, camera_index=None):
+    def __init__(self, config, camera_index=None, *, camera_number=1, board=None):
+        if camera_number not in (1, 2):
+            raise ValueError("Camera number must be 1 or 2")
         self.config = config
-        self.camera_index = config.camera_device if camera_index is None else camera_index
+        self.camera_number = camera_number
+        device = config.camera_device if camera_number == 1 else config.camera2_device
+        self.camera_index = device if camera_index is None else camera_index
+        self._board = board if board is not None else Pca9685Board()
+        self._start_angle = _START_ANGLE if camera_number == 1 else 90.0
         self._lock = threading.RLock()
         self._stop_event = threading.Event()
         self._follow_event = threading.Event()
@@ -82,14 +89,20 @@ class BottleCameraService:
         self._capture_thread = None
         self._state = "stopped"
         self._error = None
-        self._servo_angle = _START_ANGLE
+        self._servo_angle = self._start_angle
         self._tilt_servo_angle = _TILT_START_ANGLE
-        self._camera_angle = self._camera_angle_for(_START_ANGLE)
-        self._previous_servo_angle = _START_ANGLE
+        self._offset_degrees = (
+            calibrate_offset(CALIBRATION_DATA, CAM1_POS, GEAR_RATIO)
+            if camera_number == 1 else None
+        )
+        self._camera_angle = (
+            self._camera_angle_for(_START_ANGLE, self._offset_degrees)
+            if camera_number == 1 else 0.0
+        )
+        self._previous_servo_angle = self._start_angle
         self._approach_direction = config.camera_servo_clockwise_angle_sign
         self._predicted_x = None
         self._bbox_center = None
-        self._offset_degrees = calibrate_offset(CALIBRATION_DATA, CAM1_POS, GEAR_RATIO)
 
     @staticmethod
     def _camera_angle_for(servo_angle, offset_degrees=None):
@@ -146,15 +159,20 @@ class BottleCameraService:
 
     def status(self):
         with self._lock:
-            return {
+            status = {
                 "available": self._state not in ("stopped", "error"),
                 "state": self._state,
                 "following": self._follow_event.is_set(),
                 "error": self._error,
+                "servo_angle": round(self._servo_angle, 2),
+                "bbox_center": self._bbox_center,
+            }
+            if self.camera_number == 2:
+                return status
+            status.update({
                 "fixed_y": self.config.camera_fixed_y,
                 "fixed_y_mm": self.config.camera_fixed_y_mm,
                 "arm_target_z": self.config.camera_arm_target_z,
-                "servo_angle": round(self._servo_angle, 2),
                 "tilt_servo_angle": round(self._tilt_servo_angle, 2),
                 "camera_angle": round(self._camera_angle, 2),
                 "predicted_x": (
@@ -165,8 +183,8 @@ class BottleCameraService:
                     if self._predicted_x is None
                     else round(camera_model_length_to_mm(self._predicted_x), 2)
                 ),
-                "bbox_center": self._bbox_center,
-            }
+            })
+            return status
 
     def wait_for_preview(self, after_sequence, timeout=5):
         return self._preview_frames.wait_for_frame(after_sequence, timeout)
@@ -222,20 +240,21 @@ class BottleCameraService:
             self._camera_frames.close()
 
     def _load_models(self):
-        import joblib
         from ultralytics import YOLO
 
-        from camera.camera1_pos_inference import load_models
-
-        saved_models = load_models(_MODEL_DIR)
-        random_forest = saved_models["random_forest"]
-        feature_columns = random_forest["feature_columns"]
         detector_path = (
             _NCNN_MODEL_PATH if _NCNN_MODEL_PATH.is_dir() else _PYTORCH_MODEL_PATH
         )
         if not detector_path.exists():
             raise FileNotFoundError(f"Bottle detector model not found: {detector_path}")
         detector = YOLO(str(detector_path))
+        if self.camera_number == 2:
+            return detector, None, None
+        from camera.camera1_pos_inference import load_models
+
+        saved_models = load_models(_MODEL_DIR)
+        random_forest = saved_models["random_forest"]
+        feature_columns = random_forest["feature_columns"]
         return detector, random_forest, feature_columns
 
     def _predict_x(self, bundle, feature_columns, values):
@@ -256,12 +275,10 @@ class BottleCameraService:
 
     def _run(self):
         capture = None
-        kit = None
         servo = None
         tilt_servo = None
         try:
             import cv2
-            from adafruit_servokit import ServoKit
 
             capture = cv2.VideoCapture(self.camera_index)
             if not capture.isOpened():
@@ -277,19 +294,28 @@ class BottleCameraService:
             self._capture_thread.start()
 
             detector, random_forest, feature_columns = self._load_models()
-            kit = ServoKit(channels=16)
-            servo = kit.servo[self.config.camera_servo_channel]
-            tilt_servo = kit.servo[self.config.camera_tilt_servo_channel]
+            channel = (
+                self.config.camera_servo_channel
+                if self.camera_number == 1
+                else self.config.camera2_servo_channel
+            )
+            servo = self._board.servo(channel)
+            if self.camera_number == 1:
+                tilt_servo = self._board.servo(self.config.camera_tilt_servo_channel)
             for camera_servo in (servo, tilt_servo):
+                if camera_servo is None:
+                    continue
                 camera_servo.set_pulse_width_range(1000, 2000)
                 camera_servo.actuation_range = 180
-            servo.angle = _START_ANGLE
-            tilt_servo.angle = _TILT_START_ANGLE
-            self._servo_angle = _START_ANGLE
+            servo.angle = self._start_angle
+            if tilt_servo is not None:
+                tilt_servo.angle = _TILT_START_ANGLE
+            self._servo_angle = self._start_angle
             self._tilt_servo_angle = _TILT_START_ANGLE
             time.sleep(_SERVO_SETTLE_SECONDS)
             servo.angle = None
-            tilt_servo.angle = None
+            if tilt_servo is not None:
+                tilt_servo.angle = None
             frame_sequence = self._camera_frames.sequence
             self._set_state("ready")
 
@@ -324,35 +350,37 @@ class BottleCameraService:
                     x1, y1, x2, y2 = bbox
                     bbox_center = ((x1 + x2) / 2, (y1 + y2) / 2)
                     bottle_top = (bbox_center[0], y1)
-                    feature_values = {
-                        "approach_direction": direction,
-                        "previous_servo_angle": previous_angle,
-                        "servo_angle": current_angle,
-                        "bbox_x_center": bbox_center[0],
-                        "bbox_y_center": bbox_center[1],
-                        "bbox_width": x2 - x1,
-                        "bbox_height": y2 - y1,
-                        "bbox_area": (x2 - x1) * (y2 - y1),
-                        "manual_y": self.config.camera_fixed_y,
-                    }
-                    predicted_x = self._predict_x(
-                        random_forest,
-                        feature_columns,
-                        feature_values,
-                    )
+                    if self.camera_number == 1:
+                        feature_values = {
+                            "approach_direction": direction,
+                            "previous_servo_angle": previous_angle,
+                            "servo_angle": current_angle,
+                            "bbox_x_center": bbox_center[0],
+                            "bbox_y_center": bbox_center[1],
+                            "bbox_width": x2 - x1,
+                            "bbox_height": y2 - y1,
+                            "bbox_area": (x2 - x1) * (y2 - y1),
+                            "manual_y": self.config.camera_fixed_y,
+                        }
+                        predicted_x = self._predict_x(
+                            random_forest,
+                            feature_columns,
+                            feature_values,
+                        )
 
                     if self._follow_event.is_set():
                         next_angle = self._next_servo_angle(
                             current_angle,
                             bbox_center[0],
                             width,
-                            self.config.camera_servo_direction,
+                            self.config.camera_servo_direction if self.camera_number == 1
+                            else self.config.camera2_servo_direction,
                         )
-                        next_tilt_angle = self._next_servo_angle(
-                            tilt_angle,
-                            bottle_top[1],
-                            height,
-                            self.config.camera_tilt_servo_direction,
+                        next_tilt_angle = (
+                            self._next_servo_angle(
+                                tilt_angle, bottle_top[1], height,
+                                self.config.camera_tilt_servo_direction,
+                            ) if tilt_servo is not None else tilt_angle
                         )
                         pan_moved = next_angle != current_angle
                         tilt_moved = next_tilt_angle != tilt_angle
@@ -365,7 +393,7 @@ class BottleCameraService:
                             )
                             self._servo_angle = next_angle
                             current_angle = next_angle
-                        if tilt_moved:
+                        if tilt_moved and tilt_servo is not None:
                             tilt_servo.angle = next_tilt_angle
                             self._tilt_servo_angle = next_tilt_angle
                             tilt_angle = next_tilt_angle
@@ -373,13 +401,13 @@ class BottleCameraService:
                             time.sleep(_SERVO_SETTLE_SECONDS)
                             if pan_moved:
                                 servo.angle = None
-                            if tilt_moved:
+                            if tilt_moved and tilt_servo is not None:
                                 tilt_servo.angle = None
                             frame_sequence = self._camera_frames.sequence
 
-                camera_angle = self._camera_angle_for(
-                    current_angle,
-                    self._offset_degrees,
+                camera_angle = (
+                    self._camera_angle_for(current_angle, self._offset_degrees)
+                    if self.camera_number == 1 else 0.0
                 )
                 self._set_measurements(
                     current_angle,
@@ -388,20 +416,23 @@ class BottleCameraService:
                     predicted_x,
                     bbox_center,
                 )
-                self._draw_overlay(
-                    cv2,
-                    annotated,
-                    fixed_y=self.config.camera_fixed_y_mm,
-                    servo_angle=current_angle,
-                    tilt_servo_angle=tilt_angle,
-                    camera_angle=camera_angle,
-                    predicted_x=(
-                        None
-                        if predicted_x is None
-                        else camera_model_length_to_mm(predicted_x)
-                    ),
-                    bottle_top=bottle_top,
-                )
+                if self.camera_number == 1:
+                    self._draw_overlay(
+                        cv2,
+                        annotated,
+                        fixed_y=self.config.camera_fixed_y_mm,
+                        servo_angle=current_angle,
+                        tilt_servo_angle=tilt_angle,
+                        camera_angle=camera_angle,
+                        predicted_x=(
+                            None
+                            if predicted_x is None
+                            else camera_model_length_to_mm(predicted_x)
+                        ),
+                        bottle_top=bottle_top,
+                    )
+                else:
+                    self._draw_camera2_overlay(cv2, annotated, current_angle, bbox_center)
                 encoded, jpeg = cv2.imencode(
                     ".jpg",
                     annotated,
@@ -431,8 +462,6 @@ class BottleCameraService:
                 capture.release()
             if self._capture_thread is not None:
                 self._capture_thread.join(timeout=2)
-            if kit is not None:
-                kit._pca.deinit()
             with self._lock:
                 if self._state != "error":
                     self._state = "stopped"
@@ -443,6 +472,23 @@ class BottleCameraService:
             return None
         best_box = max(boxes, key=lambda box: float(box.conf[0].item()))
         return tuple(float(value) for value in best_box.xyxy[0].tolist())
+
+    @staticmethod
+    def _draw_camera2_overlay(cv2, frame, servo_angle, bbox_center):
+        height, width = frame.shape[:2]
+        offset_text = "Horizontal offset: unavailable"
+        if bbox_center is not None:
+            offset = bbox_center[0] - width / 2
+            color = (0, 255, 0) if abs(offset) <= _CENTER_DEADBAND_PIXELS else (0, 0, 255)
+            frame_center = (round(width / 2), round(height / 2))
+            target = (round(bbox_center[0]), round(bbox_center[1]))
+            cv2.line(frame, frame_center, target, color, 2)
+            cv2.circle(frame, frame_center, 4, color, -1)
+            cv2.circle(frame, target, 4, color, -1)
+            offset_text = f"Horizontal offset: {offset:+.1f} px"
+        for index, text in enumerate((f"Servo angle: {servo_angle:.1f} deg", offset_text)):
+            cv2.putText(frame, text, (12, 28 + index * 28), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.65, (0, 255, 255), 2, cv2.LINE_AA)
 
     @staticmethod
     def _draw_overlay(

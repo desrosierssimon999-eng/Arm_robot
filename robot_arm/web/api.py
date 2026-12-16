@@ -138,10 +138,21 @@ def robot_state():
     return _execute(_runtime().motion.read_robot_state())
 
 
-@api.get("/api/v1/camera/status")
-def camera_follower_status():
-    camera_follower = _runtime().camera_follower
+def _camera_follower(camera_number):
+    return _runtime().camera_follower if camera_number == 1 else _runtime().camera2_follower
+
+
+@api.get("/api/v1/camera/status", defaults={"camera_number": 1})
+@api.get("/api/v1/camera2/status", defaults={"camera_number": 2})
+def camera_follower_status(camera_number):
+    camera_follower = _camera_follower(camera_number)
     if camera_follower is None:
+        if camera_number == 2:
+            return jsonify(
+                available=False, state="unavailable", following=False,
+                error="Camera following is only available in hardware mode",
+                servo_angle=None, bbox_center=None,
+            )
         return jsonify(
             available=False,
             state="unavailable",
@@ -160,9 +171,10 @@ def camera_follower_status():
     return jsonify(camera_follower.status())
 
 
-@api.post("/api/v1/camera/follow")
-def set_camera_following():
-    camera_follower = _runtime().camera_follower
+@api.post("/api/v1/camera/follow", defaults={"camera_number": 1})
+@api.post("/api/v1/camera2/follow", defaults={"camera_number": 2})
+def set_camera_following(camera_number):
+    camera_follower = _camera_follower(camera_number)
     if camera_follower is None:
         return jsonify(error="Camera following is only available in hardware mode"), 503
     try:
@@ -177,9 +189,10 @@ def set_camera_following():
         return jsonify(error=str(error)), 409
 
 
-@api.get("/api/v1/camera/stream")
-def camera_preview_stream():
-    camera_follower = _runtime().camera_follower
+@api.get("/api/v1/camera/stream", defaults={"camera_number": 1})
+@api.get("/api/v1/camera2/stream", defaults={"camera_number": 2})
+def camera_preview_stream(camera_number):
+    camera_follower = _camera_follower(camera_number)
     if camera_follower is None:
         return jsonify(error="Camera preview is only available in hardware mode"), 503
     camera_status = camera_follower.status()

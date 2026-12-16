@@ -101,12 +101,14 @@ reduce processing load; if inference itself takes longer, the actual rate will
 be lower. The console prints inference duration for each frame and logs each
 servo angle change.
 
-## Integrated bottle camera panel
+## Integrated bottle cameras
 
-In hardware mode, the main app starts a camera preview and YOLO detector in a
-background service. The Bottle camera panel displays the calibrated camera
+In hardware mode, the main app starts independent previews and YOLO detectors
+for two cameras. Each camera has its own start/stop following button; stopping
+one does not stop the other. The camera 1 panel displays the calibrated camera
 angle, pan-servo angle, fixed Y position, and Random Forest predicted X. The
-saved model predicts `manual_x`; the app supplies `manual_y=-25` as a feature.
+saved model predicts `manual_x`; the environment-based default supplies
+`manual_y=-15` as a feature.
 Use the panel button to start or stop servo following. The preview remains
 available while following is stopped. When a bottle is detected, a line joins
 the frame center and the midpoint of the top edge of its bounding box. Pan and
@@ -114,17 +116,17 @@ tilt track that point. The line is green when both offsets are within the
 tracking deadband (currently ±2 pixels), and red otherwise. Both signed offsets
 are displayed; no line is shown without a bottle.
 
-The bottle camera uses `/dev/video1` by default, configured as `camera_device`
-in `robot_arm/config.py`. Override it with `CAMERA_DEVICE`, including a stable
-`/dev/v4l/by-id/` path if available: `/dev/video` numbers can change after
+Camera 1 uses `/dev/video3` by default (`CAMERA_DEVICE`); camera 2 uses
+`/dev/video1` (`CAMERA2_DEVICE`). These must be different devices. Use stable
+`/dev/v4l/by-id/` paths if available: `/dev/video` numbers can change after
 reconnecting cameras or rebooting.
 
-The camera pan servo defaults to PCA9685 channel 14, tilt to channel 15, and
-the gripper to channel 13; they must use separate channels. Move the gripper
-wire to channel 13 before starting the app. Override with
-`CAMERA_SERVO_CHANNEL`, `CAMERA_TILT_SERVO_CHANNEL`, and `SERVO_CHANNEL` if
-the wiring differs. Both camera servos move to their starting angles on startup
-(76° pan, 90° tilt), even before following is enabled. Configure
+Camera 1 pan defaults to PCA9685 channel 14, tilt to channel 15, camera 2 pan
+to channel 0, and the gripper to channel 13; all must use separate channels.
+Override with `CAMERA_SERVO_CHANNEL`, `CAMERA_TILT_SERVO_CHANNEL`,
+`CAMERA2_SERVO_CHANNEL`, and `SERVO_CHANNEL` if the wiring differs. The camera
+servos move to their starting angles on startup (camera 1: 76° pan and 90°
+tilt; camera 2: 90° pan), even before following is enabled. Configure
 `CAMERA_SERVO_DIRECTION` and `CAMERA_SERVO_CLOCKWISE_ANGLE_SIGN` to match the
 camera mechanism, `CAMERA_FIXED_Y` to change the known Y coordinate, and
 `CAMERA_ARM_TARGET_Z` to change the absolute arm target height (240 mm by
@@ -134,9 +136,13 @@ calculated from the live DH-calibrated tool Z.
 Set `camera_servo_direction` in `robot_arm/config.py` to `1` or `-1` to choose
 the default tracking direction; `CAMERA_SERVO_DIRECTION` overrides it. Restart
 the app after changing either setting.
-The tilt direction defaults to `-1`, assuming increasing the tilt servo angle
-points the camera up; set `CAMERA_TILT_SERVO_DIRECTION=1` if it points down.
-The actual direction is not yet verified. Test in a clear area, with the
+Camera 1 tilt direction defaults to `1`; override with
+`CAMERA_TILT_SERVO_DIRECTION` if needed. Camera 2 uses horizontal tracking
+of the bottle bounding-box center only, with no position prediction. Its
+direction defaults to `-1` (increasing the servo angle points left); set
+`CAMERA2_SERVO_DIRECTION=1` if increasing the angle points right. The green
+alignment line for camera 2 indicates horizontal alignment only.
+Test in a clear area, with the
 mechanism free to move, and stop following immediately if the camera moves
 away from the target. Servo travel is limited to 5°–175° and each tracking step
 can be up to 50°.

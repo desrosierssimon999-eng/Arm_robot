@@ -217,6 +217,101 @@ def test_camera_api_reports_simulation_unavailable_and_protects_toggle(tmp_path)
         )
     finally:
         runtime.close()
+
+
+def test_camera_endpoints_control_and_stream_independently(tmp_path):
+    class Camera:
+        def __init__(self, frame):
+            self.following = False
+            self.frame = frame
+
+        def status(self):
+            return {"available": True, "state": "ready", "following": self.following,
+                    "error": None, "servo_angle": 90, "bbox_center": None}
+
+        def set_following(self, enabled):
+            self.following = enabled
+            return self.status()
+
+        def wait_for_preview(self, sequence, timeout):
+            return self.frame, sequence + 1
+
+        def close(self):
+            pass
+
+    runtime = create_simulated_runtime(RobotConfig(
+        mode="simulation", calibration_path=tmp_path / "calibration.json"
+    ))
+    runtime.camera_follower = Camera(b"camera-one")
+    runtime.camera2_follower = Camera(b"camera-two")
+    try:
+        client = create_app(runtime).test_client()
+        page = client.get("/").get_data(as_text=True)
+        assert 'src="/api/v1/camera/stream"' in page
+        assert 'src="/api/v1/camera2/stream"' in page
+        token = re.search(r'<meta name="csrf-token" content="([^"]+)"', page).group(1)
+        assert client.post("/api/v1/camera2/follow", json={"enabled": True}).status_code == 403
+        response = client.post(
+            "/api/v1/camera2/follow", json={"enabled": True},
+            headers={"X-CSRF-Token": token},
+        )
+        assert response.status_code == 200
+        assert client.get("/api/v1/camera2/status").get_json()["following"] is True
+        assert client.get("/api/v1/camera/status").get_json()["following"] is False
+        assert client.post(
+            "/api/v1/camera2/follow", json={"enabled": "true"},
+            headers={"X-CSRF-Token": token},
+        ).status_code == 400
+        stream = client.get("/api/v1/camera2/stream", buffered=False)
+        assert b"camera-two" in next(iter(stream.response))
+        stream.close()
+        stream = client.get("/api/v1/camera/stream", buffered=False)
+        assert b"camera-one" in next(iter(stream.response))
+        stream.close()
+    finally:
+        runtime.close()
+
+
+def test_shared_pca_board_initializes_once(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    from robot_arm.hardware.pca9685 import Pca9685Board
+
+    servos = [object() for _ in range(16)]
+    initialized = []
+    monkeypatch.setitem(
+        sys.modules, "adafruit_servokit",
+        SimpleNamespace(ServoKit=lambda **kwargs: initialized.append(kwargs) or SimpleNamespace(servo=servos)),
+    )
+    board = Pca9685Board()
+    assert board.servo(0) is servos[0]
+    assert board.servo(14) is servos[14]
+    assert board.servo(13) is servos[13]
+    assert initialized == [{"channels": 16}]
+
+
+def test_gripper_uses_injected_shared_board():
+    from types import SimpleNamespace
+
+    from robot_arm.hardware.pca9685 import Pca9685Gripper
+
+    servo = SimpleNamespace(angle=None, actuation_range=None)
+    channels = []
+    board = SimpleNamespace(servo=lambda channel: channels.append(channel) or servo)
+    gripper = Pca9685Gripper(13, board=board)
+
+    async def scenario():
+        await gripper.initialize()
+        assert servo.angle == 90
+        assert await gripper.move_by(1, 100) == 91
+        assert servo.angle == 91
+        await gripper.close()
+
+    asyncio.run(scenario())
+    assert channels == [13]
+
+
 def test_manual_commands_share_a_lock_and_do_not_lose_encoder_updates(tmp_path):
     class DelayedArm(SimulatedArm):
         async def move_motor_to(self, motor_index, target_position, speed_user):

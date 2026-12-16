@@ -697,6 +697,7 @@ body {
 
 .calibration-card { grid-area: calibration; }
 .camera-follow-panel { grid-area: camera; }
+.camera2-panel { border-top: 1px solid var(--border); margin-top: 16px; padding-top: 16px; }
 .robot-model-card { grid-area: model; }
 .motor-position-panel { grid-area: motors; }
 .dh-target-panel { grid-area: dh; }

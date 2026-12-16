@@ -111,6 +111,7 @@ def create_app(runtime=None, config=None):
             calibration=state["calibration"],
             robot_mode=config.mode,
             camera_available=runtime.camera_follower is not None,
+            camera2_available=runtime.camera2_follower is not None,
             camera_fixed_y_mm=config.camera_fixed_y_mm,
             camera_arm_target_z=config.camera_arm_target_z,
             software_stop_latched=state["software_stop_latched"],
