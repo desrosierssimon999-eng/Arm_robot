@@ -116,15 +116,25 @@ def test_hardware_mode_rejects_non_loopback_bind():
 def test_hardware_camera_servo_uses_separate_pca9685_channel():
     config = RobotConfig(mode="hardware")
     assert config.camera_servo_channel == 14
-    assert config.servo_channel == 15
+    assert config.camera_tilt_servo_channel == 15
+    assert config.servo_channel == 13
     assert config.camera_fixed_y == -25.0
     assert config.camera_arm_target_z == 240.0
 
     with pytest.raises(ValueError, match="separate PCA9685 channels"):
         RobotConfig(
             mode="hardware",
+            servo_channel=14,
+        )
+    with pytest.raises(ValueError, match="separate PCA9685 channels"):
+        RobotConfig(
+            mode="hardware",
             servo_channel=15,
-            camera_servo_channel=15,
+        )
+    with pytest.raises(ValueError, match="separate PCA9685 channels"):
+        RobotConfig(
+            mode="hardware",
+            camera_tilt_servo_channel=14,
         )
 
 

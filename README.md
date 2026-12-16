@@ -39,6 +39,32 @@ pytest -q
 Tests live in `tests/`; `pytest.ini` limits discovery to that folder while
 keeping the repository root importable.
 
+## Three-camera preview
+
+On the Raspberry Pi, install OpenCV and `v4l2-ctl` (Raspberry Pi OS packages
+`python3-opencv` and `v4l-utils`), then run:
+
+```sh
+python3 explo/three_camera_preview.py
+```
+
+Open `http://127.0.0.1:8081/` to see up to three live V4L2 cameras and their
+reported device, name, driver, bus, serial number, negotiated resolution,
+nominal FPS, and pixel format. Metadata-only video nodes are excluded.
+If fewer than three cameras are detected, the available ones are shown with a
+warning. To select three specific devices, use for example
+`--devices /dev/video0 /dev/video1 /dev/video3`. Device numbers can change
+after reconnecting; `/dev/v4l/by-id/` paths can also be used. `--width`,
+`--height`, and `--port` are optional; the default preview size is 640x480.
+MJPEG is requested to reduce USB bandwidth, but the negotiated mode is shown.
+The FPS is the device-reported nominal rate, not a measured live rate.
+
+The viewer uses V4L2, including the legacy Raspberry Pi camera driver; it does
+not discover libcamera/Picamera2-only CSI cameras. Make sure no other process
+is using the cameras. When connected over SSH, forward the loopback-only server
+with `ssh -L 8081:127.0.0.1:8081 user@robot-host` and open the URL locally.
+Press Ctrl+C to stop.
+
 ## Bottle camera alignment
 
 Run `python bottle_follower.py` on the computer connected to the camera. It
@@ -82,17 +108,44 @@ background service. The Bottle camera panel displays the calibrated camera
 angle, pan-servo angle, fixed Y position, and Random Forest predicted X. The
 saved model predicts `manual_x`; the app supplies `manual_y=-25` as a feature.
 Use the panel button to start or stop servo following. The preview remains
-available while following is stopped.
+available while following is stopped. When a bottle is detected, a line joins
+the frame center and the midpoint of the top edge of its bounding box. Pan and
+tilt track that point. The line is green when both offsets are within the
+tracking deadband (currently ±2 pixels), and red otherwise. Both signed offsets
+are displayed; no line is shown without a bottle.
 
-The camera pan servo defaults to PCA9685 channel 14 and the gripper defaults to
-channel 15; they must use separate channels. Override with
-`CAMERA_SERVO_CHANNEL` and `SERVO_CHANNEL` if the wiring differs. Configure
+The bottle camera uses `/dev/video1` by default, configured as `camera_device`
+in `robot_arm/config.py`. Override it with `CAMERA_DEVICE`, including a stable
+`/dev/v4l/by-id/` path if available: `/dev/video` numbers can change after
+reconnecting cameras or rebooting.
+
+The camera pan servo defaults to PCA9685 channel 14, tilt to channel 15, and
+the gripper to channel 13; they must use separate channels. Move the gripper
+wire to channel 13 before starting the app. Override with
+`CAMERA_SERVO_CHANNEL`, `CAMERA_TILT_SERVO_CHANNEL`, and `SERVO_CHANNEL` if
+the wiring differs. Both camera servos move to their starting angles on startup
+(76° pan, 90° tilt), even before following is enabled. Configure
 `CAMERA_SERVO_DIRECTION` and `CAMERA_SERVO_CLOCKWISE_ANGLE_SIGN` to match the
 camera mechanism, `CAMERA_FIXED_Y` to change the known Y coordinate, and
 `CAMERA_ARM_TARGET_Z` to change the absolute arm target height (240 mm by
 default). Camera model X and Y coordinates are trained in centimeters and are
 converted to millimeters for the dashboard and arm target. The displayed ΔZ is
 calculated from the live DH-calibrated tool Z.
+Set `camera_servo_direction` in `robot_arm/config.py` to `1` or `-1` to choose
+the default tracking direction; `CAMERA_SERVO_DIRECTION` overrides it. Restart
+the app after changing either setting.
+The tilt direction defaults to `-1`, assuming increasing the tilt servo angle
+points the camera up; set `CAMERA_TILT_SERVO_DIRECTION=1` if it points down.
+The actual direction is not yet verified. Test in a clear area, with the
+mechanism free to move, and stop following immediately if the camera moves
+away from the target. Servo travel is limited to 5°–175° and each tracking step
+can be up to 50°.
+
+The X-position model was trained using the bottle bounding-box center and a
+fixed camera setup, not variable tilt. The app still supplies the box center
+to that model, but its predictions may be inaccurate as tilt changes. Do not
+rely on the predicted X for arm motion until it has been recalibrated or
+validated for the new setup.
 The app uses `camera/model/random_forest.joblib` and the root
 `yolo26n_ncnn_model/` detector when present. Ensure the app's Python environment
 has the model's compatible NumPy/scikit-learn versions plus pandas and the

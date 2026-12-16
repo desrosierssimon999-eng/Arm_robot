@@ -38,9 +38,12 @@ class RobotConfig:
     cartesian_increment_max_mm: int = 200
     can_channel: str = "can0"
     can_bitrate: int = 500_000
-    servo_channel: int = 15
+    servo_channel: int = 13
+    camera_device: str = "/dev/video3"
     camera_servo_channel: int = 14
-    camera_servo_direction: int = 1
+    camera_servo_direction: int = -1
+    camera_tilt_servo_channel: int = 15
+    camera_tilt_servo_direction: int = 1
     camera_servo_clockwise_angle_sign: int = 1
     camera_fixed_y: float = -25.0
     camera_arm_target_z: float = 240.0
@@ -101,15 +104,22 @@ class RobotConfig:
             raise ValueError("CAN_BITRATE must be positive")
         if not 0 <= self.servo_channel <= 15:
             raise ValueError("SERVO_CHANNEL must be between 0 and 15")
+        if not isinstance(self.camera_device, str) or not self.camera_device.strip():
+            raise ValueError("CAMERA_DEVICE must be a non-empty device path")
         if not 0 <= self.camera_servo_channel <= 15:
             raise ValueError("CAMERA_SERVO_CHANNEL must be between 0 and 15")
-        if self.mode == "hardware" and self.camera_servo_channel == self.servo_channel:
+        if not 0 <= self.camera_tilt_servo_channel <= 15:
+            raise ValueError("CAMERA_TILT_SERVO_CHANNEL must be between 0 and 15")
+        if self.mode == "hardware" and len({
+            self.servo_channel, self.camera_servo_channel, self.camera_tilt_servo_channel
+        }) != 3:
             raise ValueError(
-                "CAMERA_SERVO_CHANNEL must differ from SERVO_CHANNEL; "
-                "the camera and gripper need separate PCA9685 channels"
+                "The camera pan, tilt, and gripper need separate PCA9685 channels"
             )
         if self.camera_servo_direction not in (-1, 1):
             raise ValueError("CAMERA_SERVO_DIRECTION must be 1 or -1")
+        if self.camera_tilt_servo_direction not in (-1, 1):
+            raise ValueError("CAMERA_TILT_SERVO_DIRECTION must be 1 or -1")
         if self.camera_servo_clockwise_angle_sign not in (-1, 1):
             raise ValueError("CAMERA_SERVO_CLOCKWISE_ANGLE_SIGN must be 1 or -1")
         if not math.isfinite(self.camera_fixed_y):
@@ -136,9 +146,17 @@ class RobotConfig:
         try:
             port = int(os.getenv("WEB_PORT", "5000"))
             bitrate = int(os.getenv("CAN_BITRATE", "500000"))
-            servo_channel = int(os.getenv("SERVO_CHANNEL", "15"))
+            servo_channel = int(os.getenv("SERVO_CHANNEL", str(cls.servo_channel)))
             camera_servo_channel = int(os.getenv("CAMERA_SERVO_CHANNEL", "14"))
-            camera_servo_direction = int(os.getenv("CAMERA_SERVO_DIRECTION", "1"))
+            camera_tilt_servo_channel = int(
+                os.getenv("CAMERA_TILT_SERVO_CHANNEL", str(cls.camera_tilt_servo_channel))
+            )
+            camera_servo_direction = int(
+                os.getenv("CAMERA_SERVO_DIRECTION", str(cls.camera_servo_direction))
+            )
+            camera_tilt_servo_direction = int(
+                os.getenv("CAMERA_TILT_SERVO_DIRECTION", str(cls.camera_tilt_servo_direction))
+            )
             camera_servo_clockwise_angle_sign = int(
                 os.getenv("CAMERA_SERVO_CLOCKWISE_ANGLE_SIGN", "1")
             )
@@ -147,7 +165,8 @@ class RobotConfig:
         except ValueError as error:
             raise ValueError(
                 "WEB_PORT, CAN_BITRATE, SERVO_CHANNEL, CAMERA_SERVO_CHANNEL, "
-                "CAMERA_SERVO_DIRECTION, and CAMERA_SERVO_CLOCKWISE_ANGLE_SIGN "
+                "CAMERA_TILT_SERVO_CHANNEL, CAMERA_SERVO_DIRECTION, "
+                "CAMERA_TILT_SERVO_DIRECTION, and CAMERA_SERVO_CLOCKWISE_ANGLE_SIGN "
                 "must be integers; CAMERA_FIXED_Y and CAMERA_ARM_TARGET_Z "
                 "must be numeric"
             ) from error
@@ -159,8 +178,11 @@ class RobotConfig:
             can_channel=os.getenv("CAN_CHANNEL", "can0"),
             can_bitrate=bitrate,
             servo_channel=servo_channel,
+            camera_device=os.getenv("CAMERA_DEVICE", cls.camera_device),
             camera_servo_channel=camera_servo_channel,
             camera_servo_direction=camera_servo_direction,
+            camera_tilt_servo_channel=camera_tilt_servo_channel,
+            camera_tilt_servo_direction=camera_tilt_servo_direction,
             camera_servo_clockwise_angle_sign=camera_servo_clockwise_angle_sign,
             camera_fixed_y=camera_fixed_y,
             camera_arm_target_z=camera_arm_target_z,

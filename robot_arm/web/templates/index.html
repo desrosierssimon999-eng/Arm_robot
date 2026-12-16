@@ -47,6 +47,7 @@
                     <p class="pose-status" id="camera-follow-status" role="status" aria-live="polite">{% if camera_available %}Starting camera preview…{% else %}Camera controls are unavailable in simulation mode.{% endif %}</p>
                     <section class="camera-arm-target" id="camera-arm-target" data-dh-zero-active="{{ 'true' if calibration.state == 'active' else 'false' }}" aria-label="Camera-derived arm target">
                         <h3>Arm target from camera position</h3>
+                        <p class="control-hint">Warning: predicted X has not been validated for camera tilt. Do not use it for arm motion until recalibrated or validated.</p>
                         <p class="pose-status" id="camera-dh-reminder" role="status" {% if calibration.state == 'active' %}hidden{% endif %}>Capture or confirm DH zero calibration before calculating or sending an arm target.</p>
                         <div id="camera-arm-target-controls" {% if calibration.state != 'active' %}hidden{% endif %}>
                             <p class="control-hint">Target uses predicted X, fixed camera Y, and absolute Z {{ '%.1f'|format(camera_arm_target_z) }} mm. Delta values are calculated from the live DH-calibrated arm pose.</p>
