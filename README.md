@@ -122,11 +122,13 @@ Camera 1 uses `/dev/video3` by default (`CAMERA_DEVICE`); camera 2 uses
 reconnecting cameras or rebooting.
 
 Camera 1 pan defaults to PCA9685 channel 14, tilt to channel 15, camera 2 pan
-to channel 0, and the gripper to channel 13; all must use separate channels.
-Override with `CAMERA_SERVO_CHANNEL`, `CAMERA_TILT_SERVO_CHANNEL`,
-`CAMERA2_SERVO_CHANNEL`, and `SERVO_CHANNEL` if the wiring differs. The camera
+to channel 12, camera 2 tilt to channel 13, and the gripper to channel 0; all
+must use separate channels. Override with `CAMERA_SERVO_CHANNEL`,
+`CAMERA_TILT_SERVO_CHANNEL`, `CAMERA2_SERVO_CHANNEL`,
+`CAMERA2_TILT_SERVO_CHANNEL`, and `SERVO_CHANNEL` if the wiring differs.
+`CAMERA2_TILT_SERVO_DIRECTION` (default `-1`) flips camera 2's tilt direction. The camera
 servos move to their starting angles on startup (camera 1: 76° pan and 90°
-tilt; camera 2: 90° pan), even before following is enabled. Configure
+tilt; camera 2: 90° pan and 90° tilt), even before following is enabled. Configure
 `CAMERA_SERVO_DIRECTION` and `CAMERA_SERVO_CLOCKWISE_ANGLE_SIGN` to match the
 camera mechanism, `CAMERA_FIXED_Y` to change the known Y coordinate, and
 `CAMERA_ARM_TARGET_Z` to change the absolute arm target height (240 mm by
@@ -136,12 +138,14 @@ calculated from the live DH-calibrated tool Z.
 Set `camera_servo_direction` in `robot_arm/config.py` to `1` or `-1` to choose
 the default tracking direction; `CAMERA_SERVO_DIRECTION` overrides it. Restart
 the app after changing either setting.
-Camera 1 tilt direction defaults to `1`; override with
-`CAMERA_TILT_SERVO_DIRECTION` if needed. Camera 2 uses horizontal tracking
-of the bottle bounding-box center only, with no position prediction. Its
-direction defaults to `-1` (increasing the servo angle points left); set
-`CAMERA2_SERVO_DIRECTION=1` if increasing the angle points right. The green
-alignment line for camera 2 indicates horizontal alignment only.
+Camera 1 tilt direction defaults to `-1`; override with
+`CAMERA_TILT_SERVO_DIRECTION` if needed. If the tilt servo runs to its 5° or
+175° limit with the bottle top far from the frame center, its direction is
+inverted. Camera 2 pans on the bottle bounding-box center and tilts on its top
+edge, with no position prediction. Its pan direction defaults to `1`
+(`CAMERA2_SERVO_DIRECTION`) and its tilt direction to `-1`
+(`CAMERA2_TILT_SERVO_DIRECTION`); flip either if the camera moves away from the
+bottle.
 Test in a clear area, with the
 mechanism free to move, and stop following immediately if the camera moves
 away from the target. Servo travel is limited to 5°–175° and each tracking step

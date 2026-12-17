@@ -60,6 +60,10 @@ async function loadCameraFollowerStatus(camera = 'camera') {
                 : '—';
         document.getElementById(`${camera}-servo-angle`).textContent =
             formatMetric(result.servo_angle, '°');
+        if (camera === 'camera2') {
+            document.getElementById('camera2-tilt-servo-angle').textContent =
+                formatMetric(result.tilt_servo_angle, '°');
+        }
         if (camera === 'camera') {
             document.getElementById('camera-y-position').textContent =
                 formatMetric(result.fixed_y_mm, ' mm');

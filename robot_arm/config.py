@@ -15,6 +15,18 @@ def camera_model_length_to_mm(value):
     return float(value) * CAMERA_MODEL_LENGTH_TO_MM
 
 
+def _env_bool(name, default):
+    value = os.getenv(name)
+    if value is None:
+        return default
+    value = value.strip().lower()
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(f"{name} must be true or false")
+
+
 @dataclass(frozen=True)
 class RobotConfig:
     dh_parameters: tuple = DH_PARAMETERS
@@ -38,7 +50,7 @@ class RobotConfig:
     cartesian_increment_max_mm: int = 200
     can_channel: str = "can0"
     can_bitrate: int = 500_000
-    servo_channel: int = 13
+    servo_channel: int = 0
     camera_device: str = "/dev/video3"
     camera_servo_channel: int = 14
     camera_servo_direction: int = -1
@@ -46,8 +58,12 @@ class RobotConfig:
     camera_tilt_servo_direction: int = 1
     camera_servo_clockwise_angle_sign: int = 1
     camera2_device: str = "/dev/video1"
-    camera2_servo_channel: int = 0
-    camera2_servo_direction: int = -1
+    camera2_servo_channel: int = 12
+    camera2_servo_direction: int =  1
+    camera2_tilt_servo_channel: int = 13
+    camera2_tilt_servo_direction: int = -1
+    camera_enabled: bool = True
+    camera2_enabled: bool = True
     camera_fixed_y: float = -25.0
     camera_arm_target_z: float = 240.0
     calibration_path: Path = Path("data/calibration.json")
@@ -111,7 +127,7 @@ class RobotConfig:
             raise ValueError("CAMERA_DEVICE must be a non-empty device path")
         if not isinstance(self.camera2_device, str) or not self.camera2_device.strip():
             raise ValueError("CAMERA2_DEVICE must be a non-empty device path")
-        if self.mode == "hardware" and os.path.realpath(self.camera_device) == os.path.realpath(self.camera2_device):
+        if self.mode == "hardware" and self.camera_enabled and self.camera2_enabled and os.path.realpath(self.camera_device) == os.path.realpath(self.camera2_device):
             raise ValueError("CAMERA_DEVICE and CAMERA2_DEVICE must refer to different devices")
         if not 0 <= self.camera_servo_channel <= 15:
             raise ValueError("CAMERA_SERVO_CHANNEL must be between 0 and 15")
@@ -119,10 +135,13 @@ class RobotConfig:
             raise ValueError("CAMERA_TILT_SERVO_CHANNEL must be between 0 and 15")
         if not 0 <= self.camera2_servo_channel <= 15:
             raise ValueError("CAMERA2_SERVO_CHANNEL must be between 0 and 15")
+        if not 0 <= self.camera2_tilt_servo_channel <= 15:
+            raise ValueError("CAMERA2_TILT_SERVO_CHANNEL must be between 0 and 15")
         if self.mode == "hardware" and len({
             self.servo_channel, self.camera_servo_channel,
             self.camera_tilt_servo_channel, self.camera2_servo_channel,
-        }) != 4:
+            self.camera2_tilt_servo_channel,
+        }) != 5:
             raise ValueError(
                 "The camera servos and gripper need separate PCA9685 channels"
             )
@@ -132,6 +151,8 @@ class RobotConfig:
             raise ValueError("CAMERA_TILT_SERVO_DIRECTION must be 1 or -1")
         if self.camera2_servo_direction not in (-1, 1):
             raise ValueError("CAMERA2_SERVO_DIRECTION must be 1 or -1")
+        if self.camera2_tilt_servo_direction not in (-1, 1):
+            raise ValueError("CAMERA2_TILT_SERVO_DIRECTION must be 1 or -1")
         if self.camera_servo_clockwise_angle_sign not in (-1, 1):
             raise ValueError("CAMERA_SERVO_CLOCKWISE_ANGLE_SIGN must be 1 or -1")
         if not math.isfinite(self.camera_fixed_y):
@@ -162,6 +183,8 @@ class RobotConfig:
             camera_servo_channel = int(os.getenv("CAMERA_SERVO_CHANNEL", "14"))
             camera2_servo_channel = int(os.getenv("CAMERA2_SERVO_CHANNEL", str(cls.camera2_servo_channel)))
             camera2_servo_direction = int(os.getenv("CAMERA2_SERVO_DIRECTION", str(cls.camera2_servo_direction)))
+            camera2_tilt_servo_channel = int(os.getenv("CAMERA2_TILT_SERVO_CHANNEL", str(cls.camera2_tilt_servo_channel)))
+            camera2_tilt_servo_direction = int(os.getenv("CAMERA2_TILT_SERVO_DIRECTION", str(cls.camera2_tilt_servo_direction)))
             camera_tilt_servo_channel = int(
                 os.getenv("CAMERA_TILT_SERVO_CHANNEL", str(cls.camera_tilt_servo_channel))
             )
@@ -180,7 +203,8 @@ class RobotConfig:
             raise ValueError(
                 "WEB_PORT, CAN_BITRATE, SERVO_CHANNEL, CAMERA_SERVO_CHANNEL, "
                 "CAMERA_TILT_SERVO_CHANNEL, CAMERA2_SERVO_CHANNEL, CAMERA_SERVO_DIRECTION, "
-                "CAMERA2_SERVO_DIRECTION, "
+                "CAMERA2_SERVO_DIRECTION, CAMERA2_TILT_SERVO_CHANNEL, "
+                "CAMERA2_TILT_SERVO_DIRECTION, "
                 "CAMERA_TILT_SERVO_DIRECTION, and CAMERA_SERVO_CLOCKWISE_ANGLE_SIGN "
                 "must be integers; CAMERA_FIXED_Y and CAMERA_ARM_TARGET_Z "
                 "must be numeric"
@@ -197,11 +221,15 @@ class RobotConfig:
             camera2_device=os.getenv("CAMERA2_DEVICE", cls.camera2_device),
             camera2_servo_channel=camera2_servo_channel,
             camera2_servo_direction=camera2_servo_direction,
+            camera2_tilt_servo_channel=camera2_tilt_servo_channel,
+            camera2_tilt_servo_direction=camera2_tilt_servo_direction,
             camera_servo_channel=camera_servo_channel,
             camera_servo_direction=camera_servo_direction,
             camera_tilt_servo_channel=camera_tilt_servo_channel,
             camera_tilt_servo_direction=camera_tilt_servo_direction,
             camera_servo_clockwise_angle_sign=camera_servo_clockwise_angle_sign,
+            camera_enabled=_env_bool("CAMERA_ENABLED", True),
+            camera2_enabled=_env_bool("CAMERA2_ENABLED", True),
             camera_fixed_y=camera_fixed_y,
             camera_arm_target_z=camera_arm_target_z,
             calibration_path=Path(

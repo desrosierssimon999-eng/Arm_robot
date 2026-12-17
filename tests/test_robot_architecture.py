@@ -117,7 +117,7 @@ def test_hardware_camera_servo_uses_separate_pca9685_channel():
     config = RobotConfig(mode="hardware")
     assert config.camera_servo_channel == 14
     assert config.camera_tilt_servo_channel == 15
-    assert config.servo_channel == 13
+    assert config.servo_channel == 0
     assert config.camera_fixed_y == -25.0
     assert config.camera_arm_target_z == 240.0
 

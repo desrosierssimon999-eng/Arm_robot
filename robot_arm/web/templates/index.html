@@ -85,8 +85,9 @@
                     <div class="camera-side-panel">
                         <dl class="camera-metrics">
                             <div><dt>Servo angle</dt><dd id="camera2-servo-angle">—</dd></div>
+                            <div><dt>Tilt servo angle</dt><dd id="camera2-tilt-servo-angle">—</dd></div>
                         </dl>
-                        <p class="control-hint">Horizontal bottle-center tracking only; no position prediction.</p>
+                        <p class="control-hint">Pan tracks the bottle's horizontal center and tilt tracks the top of the bottle; no position prediction.</p>
                         <p class="pose-status" id="camera2-follow-status" role="status" aria-live="polite">{% if camera2_available %}Starting camera preview…{% else %}Camera controls are unavailable in simulation mode.{% endif %}</p>
                     </div>
                 </div>

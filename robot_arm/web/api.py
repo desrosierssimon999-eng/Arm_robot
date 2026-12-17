@@ -151,7 +151,7 @@ def camera_follower_status(camera_number):
             return jsonify(
                 available=False, state="unavailable", following=False,
                 error="Camera following is only available in hardware mode",
-                servo_angle=None, bbox_center=None,
+                servo_angle=None, tilt_servo_angle=None, bbox_center=None,
             )
         return jsonify(
             available=False,

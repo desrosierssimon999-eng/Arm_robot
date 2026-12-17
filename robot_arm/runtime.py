@@ -100,6 +100,12 @@ def create_hardware_runtime(config):
         increment_default=config.motor_increment_defaults[6],
         board=board,
     )
-    camera_follower = BottleCameraService(config, board=board)
-    camera2_follower = BottleCameraService(config, camera_number=2, board=board)
+    camera_follower = (
+        BottleCameraService(config, board=board) if config.camera_enabled else None
+    )
+    camera2_follower = (
+        BottleCameraService(config, camera_number=2, board=board)
+        if config.camera2_enabled
+        else None
+    )
     return RobotRuntime(config, MksCanArm(config), gripper, camera_follower, camera2_follower)
