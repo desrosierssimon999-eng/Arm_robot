@@ -1,6 +1,7 @@
 """Serialized robot motion, calibration, preview, and software-stop behavior."""
 
 import asyncio
+import logging
 import math
 
 from ..kinematics import (
@@ -16,7 +17,11 @@ from ..kinematics.motor_mapping import (
     motor_positions_for_joint_angles,
 )
 from .calibration import CalibrationManager
+from .homing import ArmJointAxis, HomingError, home_joint
 from .saved_motor_position import SavedMotorPositionStore
+
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class RobotNotReadyError(RuntimeError):
@@ -50,9 +55,12 @@ _MANUAL_MOVES = {
 
 
 class MotionService:
-    def __init__(self, arm, gripper, config, settings, calibration_store):
+    def __init__(
+        self, arm, gripper, config, settings, calibration_store, home_sensors=None
+    ):
         self.arm = arm
         self.gripper = gripper
+        self.home_sensors = home_sensors
         self.config = config
         self.settings = settings
         self.calibration = CalibrationManager(calibration_store, config)
@@ -78,6 +86,7 @@ class MotionService:
             cleanup_results = await asyncio.gather(
                 self.gripper.close(),
                 self.arm.close(),
+                self._close_home_sensors(),
                 return_exceptions=True,
             )
         cleanup_errors = tuple(
@@ -98,6 +107,10 @@ class MotionService:
                     + "; ".join(str(error) for error in cleanup_errors[1:])
                 )
             raise first_error
+
+    async def _close_home_sensors(self):
+        if self.home_sensors is not None:
+            self.home_sensors.close()
 
     async def status(self):
         return {
@@ -201,6 +214,70 @@ class MotionService:
                 "xyz": points[-1],
                 "calibration": self.calibration.status(),
             }
+
+    @property
+    def homing_joints(self):
+        if self.home_sensors is None:
+            return ()
+        return tuple(
+            joint_number
+            for joint_number in range(1, 7)
+            if self.home_sensors.has_sensor(joint_number - 1)
+        )
+
+    async def home_joints(self, joints, operator_confirmed):
+        if operator_confirmed is not True:
+            raise ValueError("Explicit operator confirmation is required")
+        if joints is None:
+            selected = self.homing_joints
+        else:
+            if (
+                not isinstance(joints, list)
+                or any(type(joint) is not int for joint in joints)
+                or any(joint not in range(1, 7) for joint in joints)
+                or len(set(joints)) != len(joints)
+            ):
+                raise ValueError("joints must be a list of distinct joint numbers from 1 to 6")
+            selected = tuple(sorted(joints))
+        missing = [joint for joint in selected if joint not in self.homing_joints]
+        if missing:
+            raise ValueError(
+                "No home sensor is configured for joint "
+                + ", ".join(str(joint) for joint in missing)
+            )
+        if not selected:
+            raise ValueError("No joint has a home sensor configured")
+
+        async with self._motion_lock:
+            self._ensure_motion_available()
+            return await self._move_or_stop(
+                self._home_selected_joints(selected),
+                expected_errors=(HomingError, SoftwareStopLatchedError),
+            )
+
+    async def _home_selected_joints(self, joints):
+        results = []
+        for joint_number in joints:
+            joint_index = joint_number - 1
+            axis = ArmJointAxis(
+                self.arm,
+                joint_index,
+                self.config.joint_gear_ratios,
+                self.config.motor_direction_signs,
+            )
+            _LOGGER.info("Homing joint %d", joint_number)
+            try:
+                result = await home_joint(
+                    axis,
+                    lambda index=joint_index: self.home_sensors.is_active(index),
+                    self.config.home_scan,
+                    self.config.home_scan_directions[joint_index],
+                    check_stop=self._ensure_motion_available,
+                )
+            except HomingError as error:
+                raise HomingError(f"Joint {joint_number}: {error}") from error
+            results.append({"joint": joint_number, **result})
+        return {"joints": results}
 
     async def confirm_stored_calibration(self):
         async with self._motion_lock:
@@ -520,9 +597,11 @@ class MotionService:
                 "Software stop is latched; inspect the robot and explicitly reset it"
             )
 
-    async def _move_or_stop(self, movement):
+    async def _move_or_stop(self, movement, expected_errors=()):
         try:
-            await movement
+            return await movement
+        except expected_errors:
+            raise
         except Exception as movement_error:
             try:
                 await self.emergency_stop()

@@ -109,6 +109,7 @@ def create_app(runtime=None, config=None):
             "index.html",
             **runtime.settings.snapshot(),
             calibration=state["calibration"],
+            homing_joints=runtime.motion.homing_joints,
             robot_mode=config.mode,
             camera_available=runtime.camera_follower is not None,
             camera2_available=runtime.camera2_follower is not None,

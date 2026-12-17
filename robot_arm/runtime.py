@@ -4,7 +4,7 @@ from pathlib import Path
 
 from .config import RobotConfig
 from .hardware.pca9685 import Pca9685Board, Pca9685Gripper
-from .hardware.simulation import SimulatedArm, SimulatedGripper
+from .hardware.simulation import SimulatedArm, SimulatedGripper, SimulatedHomeSensors
 from .services.async_loop import AsyncLoopRunner
 from .services.calibration import CalibrationStore
 from .services.motion import MotionService
@@ -12,7 +12,15 @@ from .services.settings import ControlSettings
 
 
 class RobotRuntime:
-    def __init__(self, config, arm, gripper, camera_follower=None, camera2_follower=None):
+    def __init__(
+        self,
+        config,
+        arm,
+        gripper,
+        camera_follower=None,
+        camera2_follower=None,
+        home_sensors=None,
+    ):
         self.config = config
         self.arm = arm
         self.gripper = gripper
@@ -26,6 +34,7 @@ class RobotRuntime:
             config,
             self.settings,
             CalibrationStore(config.calibration_path),
+            home_sensors,
         )
         self.runner.start()
         try:
@@ -84,13 +93,20 @@ def create_simulated_runtime(config=None):
     )
     if config.mode != "simulation":
         raise ValueError("Simulation runtime requires ROBOT_MODE=simulation")
-    return RobotRuntime(config, SimulatedArm(), SimulatedGripper())
+    arm = SimulatedArm()
+    return RobotRuntime(
+        config,
+        arm,
+        SimulatedGripper(),
+        home_sensors=SimulatedHomeSensors(arm, config),
+    )
 
 
 def create_hardware_runtime(config):
     if config.mode != "hardware":
         raise ValueError("Hardware runtime requires ROBOT_MODE=hardware")
     config.validate_hardware_deployment()
+    from .hardware.home_sensors import RpiGpioHomeSensors
     from .hardware.mks_can import MksCanArm
     from .services.bottle_camera import BottleCameraService
 
@@ -108,4 +124,16 @@ def create_hardware_runtime(config):
         if config.camera2_enabled
         else None
     )
-    return RobotRuntime(config, MksCanArm(config), gripper, camera_follower, camera2_follower)
+    home_sensors = (
+        RpiGpioHomeSensors(config.home_sensor_gpio_pins)
+        if any(pin is not None for pin in config.home_sensor_gpio_pins)
+        else None
+    )
+    return RobotRuntime(
+        config,
+        MksCanArm(config),
+        gripper,
+        camera_follower,
+        camera2_follower,
+        home_sensors,
+    )

@@ -28,6 +28,73 @@ def _env_bool(name, default):
 
 
 @dataclass(frozen=True)
+class HomeScanSettings:
+    """Joint-space tuning shared by every KY-003 home scan."""
+
+    coarse_step_degrees: float = 10.0
+    speed_degrees_per_second: float = 10.0
+    backoff_degrees: float = 2.0
+    fine_step_degrees: float = 0.5
+    max_seek_degrees: float = 180.0
+    max_edge_search_degrees: float = 45.0
+    poll_interval_seconds: float = 0.01
+    debounce_samples: int = 3
+
+    def __post_init__(self):
+        for name in (
+            "coarse_step_degrees",
+            "speed_degrees_per_second",
+            "backoff_degrees",
+            "fine_step_degrees",
+            "max_seek_degrees",
+            "max_edge_search_degrees",
+            "poll_interval_seconds",
+        ):
+            value = getattr(self, name)
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be positive and finite")
+        if type(self.debounce_samples) is not int or self.debounce_samples < 1:
+            raise ValueError("HOME_SENSOR_DEBOUNCE_SAMPLES must be a positive integer")
+
+    @classmethod
+    def from_env(cls):
+        try:
+            return cls(
+                coarse_step_degrees=float(os.getenv("HOME_COARSE_STEP_DEGREES", "10")),
+                speed_degrees_per_second=float(
+                    os.getenv("HOME_SCAN_SPEED_DEG_PER_SEC", "10")
+                ),
+                backoff_degrees=float(os.getenv("HOME_BACKOFF_DEGREES", "2")),
+                fine_step_degrees=float(os.getenv("HOME_FINE_STEP_DEGREES", "0.5")),
+                max_seek_degrees=float(os.getenv("HOME_MAX_SEEK_DEGREES", "180")),
+                max_edge_search_degrees=float(
+                    os.getenv("HOME_MAX_EDGE_SEARCH_DEGREES", "45")
+                ),
+                poll_interval_seconds=float(
+                    os.getenv("HOME_SENSOR_POLL_SECONDS", "0.01")
+                ),
+                debounce_samples=int(os.getenv("HOME_SENSOR_DEBOUNCE_SAMPLES", "3")),
+            )
+        except ValueError as error:
+            raise ValueError("Invalid HOME_* environment setting") from error
+
+
+def _env_per_joint(name, default, parse, missing):
+    """Parse a comma-separated list of up to six per-joint values."""
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    entries = [entry.strip().lower() for entry in raw.split(",")]
+    if len(entries) > 6:
+        raise ValueError(f"{name} accepts at most six comma-separated values")
+    values = [
+        missing if entry in ("", "-", "none") else parse(entry)
+        for entry in entries
+    ]
+    return tuple(values + [missing] * (6 - len(values)))
+
+
+@dataclass(frozen=True)
 class RobotConfig:
     dh_parameters: tuple = DH_PARAMETERS
     joint_gear_ratios: tuple[float, ...] = (13.5, 150.0, 150.0, 48.0, 67.82 * 39.95/90, 67.82* 39.95/90)
@@ -62,6 +129,10 @@ class RobotConfig:
     camera2_servo_direction: int =  1
     camera2_tilt_servo_channel: int = 13
     camera2_tilt_servo_direction: int = -1
+    # One active-low KY-003 per joint (not per motor); None = not installed.
+    home_sensor_gpio_pins: tuple[int | None, ...] = (17, None, None, None, None, None)
+    home_scan_directions: tuple[int, ...] = (1, 1, 1, 1, 1, 1)
+    home_scan: HomeScanSettings = HomeScanSettings()
     camera_enabled: bool = True
     camera2_enabled: bool = True
     camera_fixed_y: float = -25.0
@@ -107,6 +178,21 @@ class RobotConfig:
             <= self.cartesian_increment_max_mm
         ):
             raise ValueError("Cartesian increment limits and default are inconsistent")
+        if len(self.home_sensor_gpio_pins) != 6 or any(
+            pin is not None and (type(pin) is not int or not 0 <= pin <= 27)
+            for pin in self.home_sensor_gpio_pins
+        ):
+            raise ValueError(
+                "HOME_SENSOR_GPIO_PINS needs six BCM pins from 0 to 27 or none"
+            )
+        installed_pins = [pin for pin in self.home_sensor_gpio_pins if pin is not None]
+        if len(set(installed_pins)) != len(installed_pins):
+            raise ValueError("Each joint needs its own home sensor GPIO pin")
+        if len(self.home_scan_directions) != 6 or any(
+            type(direction) is not int or direction not in (-1, 1)
+            for direction in self.home_scan_directions
+        ):
+            raise ValueError("HOME_SCAN_DIRECTIONS needs six values of 1 or -1")
         if self.mode not in ("simulation", "hardware"):
             raise ValueError("ROBOT_MODE must be 'simulation' or 'hardware'")
         if self.mode == "hardware" and self.web_host not in (
@@ -210,7 +296,23 @@ class RobotConfig:
                 "must be numeric"
             ) from error
 
+        try:
+            home_sensor_gpio_pins = _env_per_joint(
+                "HOME_SENSOR_GPIO_PINS", cls.home_sensor_gpio_pins, int, None
+            )
+            home_scan_directions = _env_per_joint(
+                "HOME_SCAN_DIRECTIONS", cls.home_scan_directions, int, 1
+            )
+        except ValueError as error:
+            raise ValueError(
+                "HOME_SENSOR_GPIO_PINS and HOME_SCAN_DIRECTIONS must be "
+                f"comma-separated integers: {error}"
+            ) from error
+
         return cls(
+            home_sensor_gpio_pins=home_sensor_gpio_pins,
+            home_scan_directions=home_scan_directions,
+            home_scan=HomeScanSettings.from_env(),
             mode=mode,
             web_host=os.getenv("WEB_HOST", "127.0.0.1"),
             web_port=port,

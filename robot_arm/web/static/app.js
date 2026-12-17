@@ -1412,6 +1412,32 @@ ${inverseKinematicsFormula}
             }
         }
 
+        async function homeJoints() {
+            if (!window.confirm(
+                'Homing MOVES the arm: each joint with a home sensor scans until it finds the sensor, then centers on it. Make sure the arm is clear and the emergency stop is within reach. Continue?'
+            )) {
+                return;
+            }
+            const button = document.getElementById('home-joints-button');
+            const status = document.getElementById('homing-status');
+            button.disabled = true;
+            status.textContent = 'Homing in progress; the arm is moving…';
+            try {
+                const response = await postRequest('/api/v1/homing', { operator_confirmed: true });
+                const result = await response.json();
+                if (!response.ok) {
+                    throw new Error(result.error || 'Unable to home the joints');
+                }
+                status.textContent = 'Homing complete: ' + result.joints.map((joint) =>
+                    `J${joint.joint} centered at ${joint.center_joint_angle.toFixed(2)}° (sensor width ${joint.sensor_width_degrees.toFixed(2)}°)`
+                ).join('; ') + '.';
+            } catch (error) {
+                status.textContent = `Homing failed: ${error.message}`;
+            } finally {
+                button.disabled = false;
+            }
+        }
+
         async function confirmSavedCalibration() {
             if (!window.confirm(
                 'Verify that the arm is physically at DH zero before activating the saved encoder offsets. Continue?'

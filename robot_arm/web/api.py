@@ -16,6 +16,7 @@ from flask import (
 )
 
 from ..kinematics import JointMotionLimitError, UnreachableTargetError
+from ..services.homing import HomingError
 from ..services.motion import (
     RobotNotReadyError,
     SoftwareStopError,
@@ -94,11 +95,11 @@ def _integer(name):
     raise ValueError(f"{name} must be a whole number")
 
 
-def _execute(coroutine, *, success_status=200):
+def _execute(coroutine, *, success_status=200, timeout=180):
     try:
-        result = _runtime().submit(coroutine, timeout=180)
+        result = _runtime().submit(coroutine, timeout=timeout)
         return jsonify(result), success_status
-    except (UnreachableTargetError, JointMotionLimitError) as error:
+    except (UnreachableTargetError, JointMotionLimitError, HomingError) as error:
         return jsonify(error=str(error)), 422
     except (RobotNotReadyError, SoftwareStopLatchedError) as error:
         return jsonify(error=str(error)), 409
@@ -259,6 +260,20 @@ def set_saved_motor_position():
 @api.post("/calibrate-zero")
 def capture_dh_zero():
     return _execute(_runtime().motion.capture_dh_zero())
+
+
+@api.post("/api/v1/homing")
+def home_joints():
+    try:
+        body = _json_body()
+    except ValueError as error:
+        return jsonify(error=str(error)), 400
+    return _execute(
+        _runtime().motion.home_joints(
+            body.get("joints"), body.get("operator_confirmed")
+        ),
+        timeout=900,
+    )
 
 
 @api.post("/api/v1/calibration/confirm")

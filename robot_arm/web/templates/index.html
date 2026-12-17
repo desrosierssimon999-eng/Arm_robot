@@ -99,6 +99,7 @@
                     <h2>DH Zero Calibration</h2>
                     <div class="calibration-actions">
                         <button class="visual-button secondary" type="button" onclick="calibrateZeroPose()">Capture DH zero</button>
+                        <button class="visual-button secondary" id="home-joints-button" type="button" onclick="homeJoints()" {% if not homing_joints %}disabled{% endif %}>Home joints (KY-003)</button>
                         <button class="visual-button secondary" id="save-motor-position-button" type="button" onclick="saveCurrentMotorPosition()">Save position</button>
                         <button class="visual-button" id="set-saved-motor-position" type="button" onclick="setSavedMotorPosition()" disabled>Set saved position</button>
                     </div>
@@ -111,6 +112,7 @@
                 {% else %}
                 <p class="pose-status" id="pose-status" role="status">Reference model, not measured: all six joint angles are 0°. Align the arm to DH zero, then capture encoder offsets; this does not move the motors. A saved calibration must be confirmed after each app restart.</p>
                 {% endif %}
+                <p class="pose-status" id="homing-status" role="status">{% if homing_joints %}Home sensors configured for joint {{ homing_joints|join(', ') }}. Homing moves the arm: keep it clear, then capture DH zero afterwards if needed.{% else %}No home sensor is configured (see HOME_SENSOR_GPIO_PINS).{% endif %}</p>
                 <p class="pose-status" id="saved-motor-position-status" role="status">Checking for a saved motor position…</p>
             </section>
             <div class="tool-control-stack">

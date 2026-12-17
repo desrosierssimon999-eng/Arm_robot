@@ -49,6 +49,21 @@ class MksCanArm:
             )
         )
 
+    async def read_motor_position(self, motor_index):
+        self._validate_motor_index(motor_index)
+        self._require_initialized()
+        return await self.axes[motor_index].get_current_position_user()
+
+    async def set_motor_speed(self, motor_index, speed_user):
+        self._validate_motor_index(motor_index)
+        self._require_initialized()
+        await self.axes[motor_index].set_speed_user(speed_user)
+
+    async def stop_motor(self, motor_index):
+        self._validate_motor_index(motor_index)
+        self._require_initialized()
+        await self.axes[motor_index].stop_motor()
+
     async def move_motor_to(self, motor_index, target_position, speed_user):
         self._validate_motor_index(motor_index)
         self._require_initialized()

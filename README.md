@@ -184,6 +184,34 @@ python explo/ky003_home.py --confirm
 the initial seek and 45° for edge searches; both are configurable. Verify the
 scan direction and clear the arm path before enabling the hardware.
 
+### Homing button (all joints)
+
+The web app has a **Home joints (KY-003)** button next to **Capture DH zero**.
+It runs the same scan as the script, but per *joint*: each KY-003 is mounted on
+a joint, not a motor. J1–J4 move their own motor; J5 and J6 use the
+differential wrist mapping (both M5 and M6 move, and the other wrist joint is
+held still). Joints are homed in order J1→J6, each ending centered on its
+sensor. The routine does not change the DH-zero calibration; capture DH zero
+afterwards if you want to use the sensor position as the reference. The button
+asks for confirmation, honors the software stop, and stops the motors if a
+sensor is not found (the error names the joint). It also works in simulation.
+
+Only joints with a configured sensor are homed. The default is J1 on BCM
+GPIO 17. When you wire more joints, give each its own pin (a pin cannot be
+shared) with comma-separated values in joint order; empty or `none` means no
+sensor:
+
+```sh
+export HOME_SENSOR_GPIO_PINS=17,27,22,23,24,25   # J1..J6
+export HOME_SCAN_DIRECTIONS=1,1,1,1,1,1          # scan direction per joint (1 or -1)
+```
+
+`HOME_SCAN_SPEED_DEG_PER_SEC`, `HOME_COARSE_STEP_DEGREES`,
+`HOME_BACKOFF_DEGREES`, `HOME_FINE_STEP_DEGREES`, `HOME_MAX_SEEK_DEGREES`,
+`HOME_MAX_EDGE_SEARCH_DEGREES`, `HOME_SENSOR_POLL_SECONDS`, and
+`HOME_SENSOR_DEBOUNCE_SAMPLES` apply to every joint. Scan directions are in
+joint-angle space. Verify them, and clear the arm path, before homing.
+
 Hardware mode must be selected explicitly and requires the existing
 `mks_servo_can` and Adafruit ServoKit hardware dependencies in the selected
 Python environment:
@@ -249,6 +277,9 @@ area and be prepared to remove motor power.
 - `POST /api/v1/calibration/zero` captures encoder offsets;
   `POST /api/v1/calibration/confirm` activates a saved calibration for the
   current run.
+- `POST /api/v1/homing` homes the joints that have a home sensor (or the
+  `joints` list in the JSON body); it requires `operator_confirmed: true` and
+  returns each joint's sensor edges and centered angle.
 - `POST /api/v1/motors/saved-position` saves the current M1–M6 positions;
   `POST /api/v1/motors/saved-position/set` restores them after explicit
   operator confirmation. `GET /api/v1/motors/saved-position` reports whether a
